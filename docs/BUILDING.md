@@ -1,40 +1,55 @@
 # Nova OS — Build Architecture & Developer Guide
 
-> **Project Status:** Phase 1 (Architecture & Design System). No build targets, RPM specs, or Kickstart files exist in the repository yet. Commands below document the planned build pipeline specified in [ADR-0001](decisions/ADR-0001-distribution-foundation.md) and [ADR-0005](decisions/ADR-0005-iso-build-system.md).
+> **Project Status:** Phase 2 (Source Repository Foundation — `In development`). The CMake/Ninja/Qt 6/Rust source tree, unit/QML test scaffolding, and CI workflows are created. Compilation on a workstation requires installing the Fedora `-devel` packages listed below (`./scripts/check-deps.sh`).
 
 ---
 
-## 1. Planned Repository Layout
+## 1. Repository Layout
 
 ```text
 NovaOS/
+├── branding/               # Original SVG logos, brand tokens, Light/Dark wallpapers
+├── design-system/          # NovaDesignSystem (C++20/Qt6/QML: Nova.DesignSystem)
+├── desktop/                # nova-shell, nova-dock, nova-launchpad, and planned shell modules
+├── applications/           # nova-settings (initial app) and planned native apps
+├── system/                 # Rust Cargo workspace (nova-updater, nova-security, nova-backup, nova-ai, nova-network, nova-sync)
+├── packages/               # Planned RPM .spec files and Flatpak manifests
+├── installer/              # Planned nova-installer (Qt6/QML) + LUKS2/Btrfs helpers
+├── iso/                    # Planned Fedora Kickstart definitions and Lorax scripts
+├── scripts/                # Dependency check, configure, build, test, and run scripts
+├── tests/                  # Qt Test, GoogleTest, and QtQuickTest suites
 ├── docs/                   # Architecture, ADRs, Roadmap, Security, Contributor guides
-├── design/                 # Nova Glass tokens, icons, fonts config, wallpapers
-├── libs/
-│   ├── novakit/            # C++20/Qt6/QML Design System (libnovakit + org.novaos.kit)
-│   └── nova-kwin-bridge/   # KWin C++ ABI isolation layer
-├── shell/                  # nova-shell (menubar, dock, launchpad, control center, spotlight UI)
-├── compositor/             # nova-kwin-plugins (glass, mission control, stage manager, gestures)
-├── apps/                   # Native C++20/Qt6 apps (files, quicklook, settings, browser, etc.)
-├── services/               # Rust system & session daemons (nova-indexd, nova-updated, etc.)
-├── installer/              # nova-installer (Qt6/QML) + storage/LUKS2/Btrfs helpers
-├── packaging/
-│   ├── rpm/                # RPM .spec files and mock configs
-│   └── flatpak/            # NovaHub manifests
-├── kickstart/              # Fedora Kickstart definitions (nova-live.ks)
-└── .github/workflows/      # GitHub Actions CI/CD pipelines
+└── .github/workflows/      # GitHub Actions CI pipelines
 ```
 
 ---
 
 ## 2. Host Prerequisites (Fedora Build Workstation)
 
-For local development once Phase 1–2 code lands, developers will use Fedora `x86_64` (bare-metal, VM, or Fedora Toolbox/Podman container) with:
-- C++20/23 toolchain: `gcc-c++` / `clang`, `cmake`, `ninja-build`
-- Qt 6 & KWin dev headers: `qt6-qtbase-devel`, `qt6-qtdeclarative-devel`, `qt6-qtwayland-devel`, `qt6-qtsvg-devel`, `kwin-devel`, `wayland-protocols-devel`
-- Rust toolchain: `rust`, `cargo`, `clippy`, `rustfmt`
-- RPM & ISO tooling: `mock`, `rpmdevtools`, `createrepo_c`, `pykickstart`, `lorax`
-- Virtualization test tooling: `qemu-system-x86`, `edk2-ovmf`, `swtpm`
+On Fedora Linux (`x86_64`), inspect what is installed before building:
+
+```bash
+./scripts/check-deps.sh
+```
+
+To install the required C++20, Qt 6, GoogleTest, and Rust development packages on Fedora:
+
+```bash
+sudo dnf5 install -y \
+  cmake ninja-build gcc-c++ \
+  qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwayland-devel \
+  qt6-qtsvg-devel qt6-qttools-devel gtest-devel \
+  rust cargo clippy rustfmt
+```
+
+For Phase 3+ KWin compositor plugins, RPM packaging, and ISO builds, additionally install:
+
+```bash
+sudo dnf5 install -y \
+  kwin-devel wayland-protocols-devel \
+  mock rpmdevtools createrepo_c pykickstart lorax \
+  qemu-system-x86 edk2-ovmf swtpm
+```
 
 > **Safety Rule:** Developers must never install unverified OS packages directly onto their host root filesystem or run experimental `nova-installer` disk commands outside isolated VMs/loopback images.
 

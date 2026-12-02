@@ -1,0 +1,15 @@
+{
+  "name": "Nova OS",
+  "version": "0.1.0",
+  "designLanguage": "Nova Glass",
+  "typography": {
+    "uiSans": ["Inter", "Plus Jakarta Sans", "Noto Sans"],
+    "display": ["Plus Jakarta Sans", "Inter", "Noto Sans"],
+    "monospace": ["JetBrains Mono", "Noto Sans Mono"]
+  },
+  "accentColors": {
+    "sky": "#0EA5E9",
+    "indigo": "#6366F1",
+    "violet": "#A855F7"
+  }
+}

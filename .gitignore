@@ -1,0 +1,55 @@
+# Build directories
+/build/
+/system/target/
+
+# CMake & Ninja generated files
+CMakeCache.txt
+CMakeFiles/
+CMakeScripts/
+CMakeUserPresets.json
+cmake_install.cmake
+CTestTestfile.cmake
+DartConfiguration.tcl
+Testing/
+install_manifest.txt
+compile_commands.json
+build.ninja
+rules.ninja
+.ninja_deps
+.ninja_log
+*_autogen/
+*.moc
+*.o
+*.a
+*.so
+*.so.*
+
+# Rust artifacts
+**/*.rs.bk
+
+# IDE & editor temporary files
+.vscode/
+.idea/
+.cache/
+.clangd/
+.qtcreator/
+CMakeLists.txt.user
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Logs & crash dumps
+*.log
+/logs/
+
+# Local secrets & credentials
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.gpg
+*.asc
+secrets/

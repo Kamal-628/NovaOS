@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "nova-security",
+    "nova-network",
+    "nova-updater",
+    "nova-backup",
+    "nova-ai",
+    "nova-sync",
+]

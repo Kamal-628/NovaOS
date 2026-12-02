@@ -55,12 +55,24 @@ This document defines the exact system, build-time, runtime, and packaging depen
 
 | Tool | Purpose |
 |---|---|
-| `gcc` / `clang` (C++20/23), `cmake`, `ninja-build` | C++ & Qt 6 compilation |
-| `rustc`, `cargo` | Rust system service compilation |
+| `gcc` / `clang` (C++20/23), `cmake`, `ninja-build` | C++ & Qt 6 compilation (`gcc-c++`, `cmake`, `ninja-build`) |
+| `rustc`, `cargo`, `clippy`, `rustfmt` | Rust system service compilation and linting |
+| `gtest-devel` | Optional GoogleTest C++ unit tests (`gtest_theme`) |
+| `qt6-qtbase-devel`, `qt6-qtdeclarative-devel`, `qt6-qtwayland-devel`, `qt6-qtsvg-devel`, `qt6-qttools-devel` | Qt 6 C++ headers, `QuickTest`, and QML module tooling |
 | `rpm-build`, `rpmdevtools`, `mock`, `createrepo_c` | Reproducible chroot RPM builds and signed DNF repo generation |
 | `pykickstart` (`ksvalidator`), `lorax`, `anaconda` / `livemedia-creator` | Kickstart validation and Live ISO composition |
 | `qemu-system-x86_64`, `edk2-ovmf`, `swtpm` | Automated UEFI/TPM2 ISO boot and installer testing in CI |
 | GitHub Actions | Continuous integration, RPM/ISO artifact builds, automated QEMU smoke tests |
+
+### Fedora Installation Command (Desktop & Test Toolchain)
+
+```bash
+sudo dnf5 install -y \
+  cmake ninja-build gcc-c++ \
+  qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwayland-devel \
+  qt6-qtsvg-devel qt6-qttools-devel gtest-devel \
+  rust cargo clippy rustfmt
+```
 
 ---
 

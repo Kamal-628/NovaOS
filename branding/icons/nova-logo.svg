@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="novaGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#A855F7"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#novaGrad)"/>
+  <path d="M64 24 L73 55 L104 64 L73 73 L64 104 L55 73 L24 64 L55 55 Z" fill="#FFFFFF" fill-opacity="0.95"/>
+  <circle cx="64" cy="64" r="10" fill="#0F172A" fill-opacity="0.35"/>
+</svg>

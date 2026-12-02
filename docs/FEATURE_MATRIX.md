@@ -1,14 +1,14 @@
 # Nova OS — Feature Matrix
 
-> **Current Status Policy:** Everything in Nova OS is currently **Planned** (Phase 1: Architecture & Design System). No code, packages, services, or ISOs have been implemented yet. Status values follow the four official classifications: `Planned`, `In development`, `Implemented`, `Platform dependent`.
+> **Current Status Policy:** Nova OS is in **Phase 2 (Source Repository Foundation)**. Prototype code exists for the design system, shell, dock, launchpad, and initial System Settings app (`In development`, pending local `-devel` toolchain compilation); all unbuilt modules remain `Planned`. Status values follow the four official classifications: `Planned`, `In development`, `Implemented`, `Platform dependent`.
 
 ## Classification Legend
 
 - **Status:**
   - `Planned`: Specified in architecture; implementation has not started.
-  - `In development`: Active implementation in progress (none yet).
-  - `Implemented`: Code built and verified against phase exit criteria (none yet).
-  - `Platform dependent`: Behavior depends on physical hardware, firmware, or external services (noted alongside `Planned` status).
+  - `In development`: Source code created and under active development/verification.
+  - `Implemented`: Code compiled and verified against phase exit criteria (none yet).
+  - `Platform dependent`: Behavior depends on physical hardware, firmware, or external services (noted alongside status).
 - **Dependency Scope:**
   - `Independent`: Fully buildable and testable in software/VM CI.
   - `Hardware Dependent`: Requires physical laptop/desktop peripherals (TPM2, multi-touch trackpad, external displays, GPU).
@@ -20,17 +20,17 @@
 
 | # | Feature | Component(s) | Status | Dependency Scope | Target Phase | Notes & Platform Dependencies |
 |---|---|---|---|---|---|---|
-| 1 | Custom Nova desktop shell | `nova-shell`, `NovaKit` | Planned | Independent | Phase 2 | Standalone Wayland client on `kwin_wayland`; no `plasmashell`. |
-| 2 | Global menu bar | `nova-menubar`, `NovaKit` | Planned | Independent | Phase 2 | Uses `org_kde_kwin_appmenu` + `DBusMenu`; graceful fallback for apps without exported menus. |
-| 3 | Animated Dock | `nova-dock` | Planned | Independent | Phase 2 | Magnification, running indicators, window previews, file Stacks. |
-| 4 | Launchpad | `nova-launchpad` | Planned | Independent | Phase 2 | Fullscreen categorized `.desktop` grid with folder grouping. |
+| 1 | Custom Nova desktop shell | `nova-shell`, `Nova.DesignSystem` | In development | Independent | Phase 2 | Prototype QML/C++20 shell created in `desktop/nova-shell`; Wayland layer-shell integration planned for Phase 3. |
+| 2 | Global menu bar | `nova-shell`, `Nova.DesignSystem` | In development | Independent | Phase 2 | Prototype global menu bar in `nova-shell`; `org_kde_kwin_appmenu` + `DBusMenu` planned for Phase 3. |
+| 3 | Animated Dock | `nova-dock` (`Nova.Dock`) | In development | Independent | Phase 2 | `DockModel` + `FloatingDock.qml` implemented; live window thumbnails & Stacks planned. |
+| 4 | Launchpad | `nova-launchpad` (`Nova.Launchpad`) | In development | Independent | Phase 2 | `LauncherModel` + `LaunchpadOverlay.qml` implemented; XDG `.desktop` scanning planned. |
 | 5 | Finder (Nova Files) | `nova-files` | Planned | Independent | Phase 4 | Miller columns, icon/list/gallery views, tags, VFS network mounts. |
 | 6 | Quick Look | `nova-quicklook` | Planned | Independent | Phase 4 | Spacebar instant preview using `bwrap`-sandboxed format workers. |
 | 7 | Mission Control | `nova-effect-missioncontrol` | Planned | Independent | Phase 3 | KWin C++ effect for window exposé and space management. |
 | 8 | Stage Manager | `nova-effect-stagemanager` | Planned | Independent | Phase 3 | Active app window grouping + left-edge live thumbnail rail. |
 | 9 | Virtual desktops | `kwin_wayland`, `nova-shell` | Planned | Independent | Phase 3 | Spaces creation, per-display spaces, smooth horizontal transitions. |
 | 10 | Control Center | `nova-controlcenter` | Planned | Hardware Dependent | Phase 2 | Core UI is independent; Wi-Fi/BT/Brightness toggles depend on hardware/drivers. |
-| 11 | System Settings | `nova-settings` | Planned | Independent | Phase 4 | Modular Qt 6/QML control panels wired to D-Bus/Polkit services. |
+| 11 | System Settings | `nova-settings` | In development | Independent | Phase 4 | Initial working prototype with Appearance & Host System Info (`applications/nova-settings`). |
 | 12 | Spotlight-style search | `nova-spotlight`, `nova-indexd` | Planned | Independent | Phase 2 / 5 | UI in Phase 2; Rust `tantivy` indexer in Phase 5. |
 | 13 | Notification Center | `nova-notifications` | Planned | Independent | Phase 2 | `org.freedesktop.Notifications` host + grouped history + Focus filtering. |
 | 14 | Widgets | `nova-notifications`, `nova-shell` | Planned | Independent | Phase 2 / 4 | Interactive QML widgets; weather/calendar feeds depend on external network/accounts. |

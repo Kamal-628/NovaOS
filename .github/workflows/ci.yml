@@ -1,0 +1,56 @@
+name: Nova OS CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  desktop-and-tests:
+    name: Build & Test C++20 / Qt 6 Desktop
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:42
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Fedora build dependencies
+        run: |
+          dnf5 install -y \
+            cmake ninja-build gcc-c++ \
+            qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwayland-devel \
+            qt6-qtsvg-devel qt6-qttools-devel gtest-devel
+
+      - name: Configure (ci-release)
+        run: cmake --preset ci-release
+
+      - name: Build
+        run: cmake --build --preset ci-release
+
+      - name: Run CTest (Unit & QML QuickTest)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --preset ci-release
+
+  rust-services:
+    name: Build, Lint & Test Rust Services
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:42
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: dnf5 install -y rust cargo clippy rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --manifest-path system/Cargo.toml --all -- --check
+
+      - name: Run clippy
+        run: cargo clippy --manifest-path system/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test --manifest-path system/Cargo.toml --all
