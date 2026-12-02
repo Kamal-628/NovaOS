@@ -1,5 +1,7 @@
 #include "UpdaterService.h"
 
+#include <nova/appkit/NovaRuntimePaths.h>
+
 #include <QCoreApplication>
 #include <QDBusConnectionInterface>
 #include <QDBusInterface>
@@ -180,21 +182,12 @@ void UpdaterService::setWorkerTimeoutMs(int timeoutMs) {
 }
 
 QString UpdaterService::resolveUpdaterdBinary() const {
-    if (!m_updaterdExecutable.isEmpty() && QFileInfo::exists(m_updaterdExecutable)) {
-        return m_updaterdExecutable;
-    }
+    QString devFallback;
 #ifdef NOVA_UPDATERD_EXECUTABLE
-    const QString compiled = QString::fromUtf8(NOVA_UPDATERD_EXECUTABLE);
-    if (!compiled.isEmpty() && QFileInfo::exists(compiled)) {
-        return compiled;
-    }
+    devFallback = QString::fromUtf8(NOVA_UPDATERD_EXECUTABLE);
 #endif
-    const QString adjacent =
-        QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("nova-updaterd"));
-    if (QFileInfo::exists(adjacent)) {
-        return adjacent;
-    }
-    return QStandardPaths::findExecutable(QStringLiteral("nova-updaterd"));
+    return nova::appkit::resolveNovaExecutable(
+        QStringLiteral("nova-updaterd"), m_updaterdExecutable, devFallback);
 }
 
 bool UpdaterService::ensureInteractiveWorker() {

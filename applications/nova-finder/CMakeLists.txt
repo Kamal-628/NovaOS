@@ -44,3 +44,7 @@ target_link_libraries(nova-finder
 )
 
 nova_apply_compiler_options(nova-finder)
+
+install(TARGETS nova-finder RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+nova_install_qml_module("Nova/Finder")
+install(FILES nova-finder.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")

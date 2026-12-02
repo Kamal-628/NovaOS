@@ -20,7 +20,7 @@ target_link_libraries(NovaPerformanceLib
 
 target_compile_definitions(NovaPerformanceLib
     PUBLIC
-        NOVA_PERFD_EXECUTABLE="${CMAKE_SOURCE_DIR}/system/target/debug/nova-perfd"
+        $<$<BOOL:${NOVA_USE_BUILD_TREE_PATHS}>:NOVA_PERFD_EXECUTABLE="${CMAKE_SOURCE_DIR}/system/target/debug/nova-perfd">
 )
 
 nova_apply_compiler_options(NovaPerformanceLib)
@@ -44,7 +44,7 @@ qt_add_executable(nova-performance
 
 target_compile_definitions(nova-performance
     PRIVATE
-        NOVA_PERF_DAEMON_EXECUTABLE="$<TARGET_FILE:nova-performance-daemon>"
+        $<$<BOOL:${NOVA_USE_BUILD_TREE_PATHS}>:NOVA_PERF_DAEMON_EXECUTABLE="$<TARGET_FILE:nova-performance-daemon>">
 )
 
 qt_add_qml_module(nova-performance
@@ -73,3 +73,7 @@ target_link_libraries(nova-performance
 
 add_dependencies(nova-performance nova-performance-daemon)
 nova_apply_compiler_options(nova-performance)
+
+install(TARGETS nova-performance nova-performance-daemon RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+nova_install_qml_module("Nova/Performance")
+install(FILES nova-performance.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")

@@ -1,5 +1,7 @@
 #include "PerformanceService.h"
 
+#include <nova/appkit/NovaRuntimePaths.h>
+
 #include <QCoreApplication>
 #include <QDBusConnectionInterface>
 #include <QDBusInterface>
@@ -150,20 +152,12 @@ void PerformanceService::stopService() {
 }
 
 QString PerformanceService::resolvePerfdBinary() const {
-    if (!m_perfdExecutable.isEmpty() && QFileInfo::exists(m_perfdExecutable)) {
-        return m_perfdExecutable;
-    }
+    QString devFallback;
 #ifdef NOVA_PERFD_EXECUTABLE
-    const QString compiled = QString::fromUtf8(NOVA_PERFD_EXECUTABLE);
-    if (!compiled.isEmpty() && QFileInfo::exists(compiled)) {
-        return compiled;
-    }
+    devFallback = QString::fromUtf8(NOVA_PERFD_EXECUTABLE);
 #endif
-    const QString adjacent = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("nova-perfd"));
-    if (QFileInfo::exists(adjacent)) {
-        return adjacent;
-    }
-    return QStandardPaths::findExecutable(QStringLiteral("nova-perfd"));
+    return nova::appkit::resolveNovaExecutable(
+        QStringLiteral("nova-perfd"), m_perfdExecutable, devFallback);
 }
 
 bool PerformanceService::ensureInteractiveWorker() {

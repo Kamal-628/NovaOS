@@ -44,3 +44,7 @@ target_link_libraries(nova-preview
 )
 
 nova_apply_compiler_options(nova-preview)
+
+install(TARGETS nova-preview RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+nova_install_qml_module("Nova/Preview")
+install(FILES nova-preview.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")

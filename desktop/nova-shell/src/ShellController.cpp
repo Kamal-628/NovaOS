@@ -1,5 +1,6 @@
 #include "ShellController.h"
 
+#include "nova/appkit/NovaRuntimePaths.h"
 #include "nova/designsystem/NovaTheme.h"
 
 #include <QCoreApplication>
@@ -412,18 +413,10 @@ void ShellController::toggleAppSwitcher() {
 }
 
 QString ShellController::resolveNovaBinary(const QString& binaryName) const {
-    const QString appDir = QCoreApplication::applicationDirPath();
-    const QStringList candidates = {
-        QDir(appDir).filePath(binaryName),
-        QDir(appDir).filePath(QStringLiteral("../../applications/%1/%1").arg(binaryName)),
-    };
-    for (const QString& path : candidates) {
-        const QFileInfo info(path);
-        if (info.exists() && info.isExecutable()) {
-            return info.absoluteFilePath();
-        }
-    }
-    return QStandardPaths::findExecutable(binaryName);
+    const QString devFallback =
+        QDir(QCoreApplication::applicationDirPath())
+            .filePath(QStringLiteral("../../applications/%1/%1").arg(binaryName));
+    return nova::appkit::resolveNovaExecutable(binaryName, QString(), devFallback);
 }
 
 void ShellController::openSettingsPage(const QString& pageKey) {

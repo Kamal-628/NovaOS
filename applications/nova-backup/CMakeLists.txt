@@ -20,7 +20,7 @@ target_link_libraries(NovaBackupLib
 
 target_compile_definitions(NovaBackupLib
     PUBLIC
-        NOVA_BACKUPD_EXECUTABLE="${CMAKE_SOURCE_DIR}/system/target/debug/nova-backupd"
+        $<$<BOOL:${NOVA_USE_BUILD_TREE_PATHS}>:NOVA_BACKUPD_EXECUTABLE="${CMAKE_SOURCE_DIR}/system/target/debug/nova-backupd">
 )
 
 nova_apply_compiler_options(NovaBackupLib)
@@ -44,7 +44,7 @@ qt_add_executable(nova-backup
 
 target_compile_definitions(nova-backup
     PRIVATE
-        NOVA_BACKUP_DAEMON_EXECUTABLE="$<TARGET_FILE:nova-backup-daemon>"
+        $<$<BOOL:${NOVA_USE_BUILD_TREE_PATHS}>:NOVA_BACKUP_DAEMON_EXECUTABLE="$<TARGET_FILE:nova-backup-daemon>">
 )
 
 qt_add_qml_module(nova-backup
@@ -72,3 +72,7 @@ target_link_libraries(nova-backup
 
 add_dependencies(nova-backup nova-backup-daemon)
 nova_apply_compiler_options(nova-backup)
+
+install(TARGETS nova-backup nova-backup-daemon RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+nova_install_qml_module("Nova/Backup")
+install(FILES nova-backup.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")

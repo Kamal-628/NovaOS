@@ -1,5 +1,7 @@
 #include "SecurityService.h"
 
+#include <nova/appkit/NovaRuntimePaths.h>
+
 #include <QCoreApplication>
 #include <QDBusArgument>
 #include <QDBusConnectionInterface>
@@ -213,21 +215,12 @@ void SecurityService::stopService() {
 }
 
 QString SecurityService::resolveSecuritydBinary() const {
-    if (!m_securitydExecutable.isEmpty() && QFileInfo::exists(m_securitydExecutable)) {
-        return m_securitydExecutable;
-    }
+    QString devFallback;
 #ifdef NOVA_SECURITYD_EXECUTABLE
-    const QString compiled = QString::fromUtf8(NOVA_SECURITYD_EXECUTABLE);
-    if (!compiled.isEmpty() && QFileInfo::exists(compiled)) {
-        return compiled;
-    }
+    devFallback = QString::fromUtf8(NOVA_SECURITYD_EXECUTABLE);
 #endif
-    const QString adjacent =
-        QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("nova-securityd"));
-    if (QFileInfo::exists(adjacent)) {
-        return adjacent;
-    }
-    return QStandardPaths::findExecutable(QStringLiteral("nova-securityd"));
+    return nova::appkit::resolveNovaExecutable(
+        QStringLiteral("nova-securityd"), m_securitydExecutable, devFallback);
 }
 
 bool SecurityService::ensureInteractiveWorker() {

@@ -60,3 +60,17 @@ target_link_libraries(NovaKWinBridge
 )
 
 nova_apply_compiler_options(NovaKWinBridge)
+
+if(NOVA_INSTALL_DEVEL)
+    install(TARGETS NovaKWinBridge ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    install(
+        FILES
+            include/nova/compositor/AppMenuProtocol.h
+            include/nova/compositor/DesktopAppScanner.h
+            include/nova/compositor/DisplayModel.h
+            include/nova/compositor/KWinDBusClient.h
+            include/nova/compositor/NovaWaylandServer.h
+            include/nova/compositor/WaylandWindowModel.h
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/nova/compositor"
+    )
+endif()

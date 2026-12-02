@@ -60,3 +60,7 @@ target_link_libraries(nova-settings
 )
 
 nova_apply_compiler_options(nova-settings)
+
+install(TARGETS nova-settings RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+nova_install_qml_module("Nova/Settings")
+install(FILES nova-settings.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")

@@ -1,5 +1,7 @@
 #include "PerformanceClient.h"
 
+#include <nova/appkit/NovaRuntimePaths.h>
+
 #include <QCoreApplication>
 #include <QDBusConnectionInterface>
 #include <QDBusInterface>
@@ -87,18 +89,12 @@ void PerformanceClient::ensureDaemonRunning() {
     if (m_bus.interface()->isServiceRegistered(kPerfService).value()) return;
     if (m_daemonProc.state() == QProcess::Running) return;
 
-    QString daemonBin;
+    QString devFallback;
 #ifdef NOVA_PERF_DAEMON_EXECUTABLE
-    const QString compiled = QString::fromUtf8(NOVA_PERF_DAEMON_EXECUTABLE);
-    if (!compiled.isEmpty() && QFileInfo::exists(compiled)) daemonBin = compiled;
+    devFallback = QString::fromUtf8(NOVA_PERF_DAEMON_EXECUTABLE);
 #endif
-    if (daemonBin.isEmpty()) {
-        const QString adj = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("nova-performance-daemon"));
-        if (QFileInfo::exists(adj)) daemonBin = adj;
-    }
-    if (daemonBin.isEmpty()) {
-        daemonBin = QStandardPaths::findExecutable(QStringLiteral("nova-performance-daemon"));
-    }
+    const QString daemonBin = nova::appkit::resolveNovaExecutable(
+        QStringLiteral("nova-performance-daemon"), QString(), devFallback);
     if (daemonBin.isEmpty()) return;
 
     m_daemonProc.start(daemonBin, {});

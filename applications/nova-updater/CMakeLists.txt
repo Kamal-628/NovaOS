@@ -20,7 +20,7 @@ target_link_libraries(NovaUpdaterLib
 
 target_compile_definitions(NovaUpdaterLib
     PUBLIC
-        NOVA_UPDATERD_EXECUTABLE="${CMAKE_SOURCE_DIR}/system/target/debug/nova-updaterd"
+        $<$<BOOL:${NOVA_USE_BUILD_TREE_PATHS}>:NOVA_UPDATERD_EXECUTABLE="${CMAKE_SOURCE_DIR}/system/target/debug/nova-updaterd">
 )
 
 nova_apply_compiler_options(NovaUpdaterLib)
@@ -44,7 +44,7 @@ qt_add_executable(nova-updater
 
 target_compile_definitions(nova-updater
     PRIVATE
-        NOVA_UPDATER_DAEMON_EXECUTABLE="$<TARGET_FILE:nova-updater-daemon>"
+        $<$<BOOL:${NOVA_USE_BUILD_TREE_PATHS}>:NOVA_UPDATER_DAEMON_EXECUTABLE="$<TARGET_FILE:nova-updater-daemon>">
 )
 
 qt_add_qml_module(nova-updater
@@ -72,3 +72,7 @@ target_link_libraries(nova-updater
 
 add_dependencies(nova-updater nova-updater-daemon)
 nova_apply_compiler_options(nova-updater)
+
+install(TARGETS nova-updater nova-updater-daemon RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+nova_install_qml_module("Nova/Updater")
+install(FILES nova-updater.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")

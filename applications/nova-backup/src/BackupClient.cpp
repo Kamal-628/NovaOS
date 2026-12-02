@@ -1,5 +1,7 @@
 #include "BackupClient.h"
 
+#include <nova/appkit/NovaRuntimePaths.h>
+
 #include <QCoreApplication>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
@@ -89,22 +91,12 @@ void BackupClient::ensureDaemonStarted() {
         return;
     }
 
-    QString daemonBin;
+    QString devFallback;
 #ifdef NOVA_BACKUP_DAEMON_EXECUTABLE
-    const QString compiled = QString::fromUtf8(NOVA_BACKUP_DAEMON_EXECUTABLE);
-    if (!compiled.isEmpty() && QFileInfo::exists(compiled)) {
-        daemonBin = compiled;
-    }
+    devFallback = QString::fromUtf8(NOVA_BACKUP_DAEMON_EXECUTABLE);
 #endif
-    if (daemonBin.isEmpty()) {
-        const QString adjacent =
-            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("nova-backup-daemon"));
-        if (QFileInfo::exists(adjacent)) {
-            daemonBin = adjacent;
-        } else {
-            daemonBin = QStandardPaths::findExecutable(QStringLiteral("nova-backup-daemon"));
-        }
-    }
+    const QString daemonBin = nova::appkit::resolveNovaExecutable(
+        QStringLiteral("nova-backup-daemon"), QString(), devFallback);
 
     if (!daemonBin.isEmpty() && m_daemonProc.state() == QProcess::NotRunning) {
         m_daemonProc.setProcessChannelMode(QProcess::ForwardedChannels);

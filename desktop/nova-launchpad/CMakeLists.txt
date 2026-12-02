@@ -29,3 +29,13 @@ target_link_libraries(NovaLaunchpad
 )
 
 nova_apply_compiler_options(NovaLaunchpad)
+
+nova_install_qml_module("Nova/Launchpad")
+
+if(NOVA_INSTALL_DEVEL)
+    install(TARGETS NovaLaunchpad ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    install(
+        FILES include/nova/launchpad/LauncherModel.h
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/nova/launchpad"
+    )
+endif()

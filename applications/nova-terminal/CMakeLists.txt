@@ -47,3 +47,7 @@ target_link_libraries(nova-terminal
 )
 
 nova_apply_compiler_options(nova-terminal)
+
+install(TARGETS nova-terminal RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+nova_install_qml_module("Nova/Terminal")
+install(FILES nova-terminal.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")

@@ -20,7 +20,7 @@ target_link_libraries(NovaSecurityLib
 
 target_compile_definitions(NovaSecurityLib
     PUBLIC
-        NOVA_SECURITYD_EXECUTABLE="${CMAKE_SOURCE_DIR}/system/target/debug/nova-securityd"
+        $<$<BOOL:${NOVA_USE_BUILD_TREE_PATHS}>:NOVA_SECURITYD_EXECUTABLE="${CMAKE_SOURCE_DIR}/system/target/debug/nova-securityd">
 )
 
 nova_apply_compiler_options(NovaSecurityLib)
@@ -44,7 +44,7 @@ qt_add_executable(nova-security
 
 target_compile_definitions(nova-security
     PRIVATE
-        NOVA_SECURITY_DAEMON_EXECUTABLE="$<TARGET_FILE:nova-security-daemon>"
+        $<$<BOOL:${NOVA_USE_BUILD_TREE_PATHS}>:NOVA_SECURITY_DAEMON_EXECUTABLE="$<TARGET_FILE:nova-security-daemon>">
 )
 
 qt_add_qml_module(nova-security
@@ -72,3 +72,7 @@ target_link_libraries(nova-security
 
 add_dependencies(nova-security nova-security-daemon)
 nova_apply_compiler_options(nova-security)
+
+install(TARGETS nova-security nova-security-daemon RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+nova_install_qml_module("Nova/Security")
+install(FILES nova-security.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")

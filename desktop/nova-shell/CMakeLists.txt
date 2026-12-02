@@ -53,3 +53,6 @@ target_link_libraries(nova-shell
 )
 
 nova_apply_compiler_options(nova-shell)
+
+install(TARGETS nova-shell RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+nova_install_qml_module("Nova/Shell")

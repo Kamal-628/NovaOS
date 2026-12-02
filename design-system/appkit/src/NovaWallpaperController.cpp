@@ -1,5 +1,6 @@
 #include "nova/appkit/NovaWallpaperController.h"
 
+#include "nova/appkit/NovaRuntimePaths.h"
 #include "nova/designsystem/NovaTheme.h"
 
 #include <QCoreApplication>
@@ -750,13 +751,15 @@ void NovaWallpaperController::refreshGallery() {
     if (m_hasBuiltInOverride) {
         searchDirs = m_builtInDirOverrides;
     } else {
-        searchDirs = {
+        QString devDir;
 #ifdef NOVA_BRANDING_WALLPAPERS_DIR
-            QStringLiteral(NOVA_BRANDING_WALLPAPERS_DIR),
+        devDir = QStringLiteral(NOVA_BRANDING_WALLPAPERS_DIR);
 #endif
-            QStringLiteral("/usr/share/novaos/wallpapers"),
-            QStringLiteral("/usr/share/backgrounds/nova"),
-        };
+        searchDirs = nova::appkit::resolveNovaDataDirs(QStringLiteral("wallpapers"), devDir);
+        const QString legacySystemDir = QStringLiteral("/usr/share/backgrounds/nova");
+        if (!searchDirs.contains(legacySystemDir)) {
+            searchDirs.append(legacySystemDir);
+        }
     }
 
     const QStringList allowed = allowedExtensionsForQt();

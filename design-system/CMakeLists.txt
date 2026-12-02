@@ -62,4 +62,44 @@ target_link_libraries(NovaDesignSystem
 
 nova_apply_compiler_options(NovaDesignSystem)
 
+nova_install_qml_module("Nova/DesignSystem")
+
+install(
+    FILES
+        ${CMAKE_SOURCE_DIR}/branding/icons/nova-logo.svg
+        ${CMAKE_SOURCE_DIR}/branding/icons/app-settings.svg
+        ${CMAKE_SOURCE_DIR}/branding/icons/app-files.svg
+        ${CMAKE_SOURCE_DIR}/branding/icons/app-launchpad.svg
+        ${CMAKE_SOURCE_DIR}/branding/icons/app-terminal.svg
+        ${CMAKE_SOURCE_DIR}/branding/icons/app-browser.svg
+        ${CMAKE_SOURCE_DIR}/branding/icons/app-notes.svg
+        ${CMAKE_SOURCE_DIR}/branding/icons/app-preview.svg
+        ${CMAKE_SOURCE_DIR}/branding/icons/app-performance.svg
+        ${CMAKE_SOURCE_DIR}/branding/icons/app-security.svg
+        ${CMAKE_SOURCE_DIR}/branding/icons/app-updater.svg
+        ${CMAKE_SOURCE_DIR}/branding/icons/app-backup.svg
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
+)
+
+install(
+    FILES
+        ${CMAKE_SOURCE_DIR}/branding/wallpapers/nova-aurora-dark.svg
+        ${CMAKE_SOURCE_DIR}/branding/wallpapers/nova-aurora-light.svg
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/novaos/wallpapers"
+)
+
+install(
+    FILES
+        ${CMAKE_SOURCE_DIR}/branding/brand-tokens.json
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/novaos"
+)
+
+if(NOVA_INSTALL_DEVEL)
+    install(TARGETS NovaDesignSystem ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    install(
+        FILES include/nova/designsystem/NovaTheme.h
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/nova/designsystem"
+    )
+endif()
+
 add_subdirectory(appkit)

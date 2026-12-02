@@ -1,5 +1,7 @@
 #include "BackupService.h"
 
+#include <nova/appkit/NovaRuntimePaths.h>
+
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -407,21 +409,12 @@ void BackupService::setWorkerTimeoutMs(int timeoutMs) {
 }
 
 QString BackupService::resolveBackupdBinary() const {
-    if (!m_backupdExecutable.isEmpty() && QFileInfo::exists(m_backupdExecutable)) {
-        return m_backupdExecutable;
-    }
+    QString devFallback;
 #ifdef NOVA_BACKUPD_EXECUTABLE
-    const QString compiled = QString::fromUtf8(NOVA_BACKUPD_EXECUTABLE);
-    if (!compiled.isEmpty() && QFileInfo::exists(compiled)) {
-        return compiled;
-    }
+    devFallback = QString::fromUtf8(NOVA_BACKUPD_EXECUTABLE);
 #endif
-    const QString adjacent =
-        QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("nova-backupd"));
-    if (QFileInfo::exists(adjacent)) {
-        return adjacent;
-    }
-    return QStandardPaths::findExecutable(QStringLiteral("nova-backupd"));
+    return nova::appkit::resolveNovaExecutable(
+        QStringLiteral("nova-backupd"), m_backupdExecutable, devFallback);
 }
 
 bool BackupService::ensureInteractiveWorker() {

@@ -156,6 +156,21 @@ nova_apply_compiler_options(tst_wallpaper)
 add_test(NAME tst_wallpaper COMMAND tst_wallpaper)
 set_tests_properties(tst_wallpaper PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+qt_add_executable(tst_staging tst_staging.cpp)
+target_compile_definitions(tst_staging PRIVATE
+    NOVA_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    NOVA_BINARY_DIR="${CMAKE_BINARY_DIR}"
+    NOVA_INSTALL_QMLDIR_REL="${NOVA_INSTALL_QMLDIR}"
+    NOVA_INSTALL_PREFIX_VAL="${CMAKE_INSTALL_PREFIX}"
+)
+target_link_libraries(tst_staging PRIVATE
+    Qt6::Test
+    NovaAppKit
+)
+nova_apply_compiler_options(tst_staging)
+add_test(NAME tst_staging COMMAND tst_staging)
+set_tests_properties(tst_staging PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 find_package(GTest QUIET)
 if(GTest_FOUND)
     add_executable(gtest_theme gtest_theme.cpp)

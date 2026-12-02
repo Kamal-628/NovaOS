@@ -85,8 +85,9 @@
 ## Phase 8: Installer and ISO
 - **Goal:** Deliver a bootable `x86_64` Live ISO using Fedora's native **Anaconda Web UI**, **Blivet**, **Kickstart**, and **Lorax** stack with LUKS2 FDE and Nova Btrfs subvolumes (`@root`, `@home`, `@var_log`, `@snapshots`), followed by post-install *Nova Setup Assistant* (OOBE).
 - **Key Deliverables:**
+  - CMake `GNUInstallDirs` runtime staging foundation, relocatable path resolution (`NovaRuntimePaths`), offline Rust daemon release staging (`scripts/stage-rust-daemons.sh`), and staging validation (`scripts/validate-staging.sh`, `tst_staging`) — *implemented (Phase 8.2A)*
   - Installer architecture & safety model ([INSTALLER_ARCHITECTURE.md](INSTALLER_ARCHITECTURE.md), [INSTALLER_SECURITY.md](INSTALLER_SECURITY.md)), Anaconda profile/drop-in/Web UI branding/opener (`installer/`), `nova-live.ks` & `nova-install.ks`, and non-destructive validation tests (`tst_installer`) — *foundation implemented*
-  - Lorax (`livemedia-creator` / `mkksiso`) Live ISO build scripts (requires installing `lorax`, `livemedia-creator`, `mock`) and *Nova Setup Assistant* OOBE integration — *planned*
+  - D-Bus `.service`, Polkit `.policy`, Wayland session `.desktop`, RPM `.spec` packaging, Lorax (`livemedia-creator` / `mkksiso`) Live ISO build scripts (requires installing `lorax`, `livemedia-creator`, `mock`), and *Nova Setup Assistant* OOBE integration — *planned (Phase 8.2B+)*
   - GitHub Actions automated ISO build + checksum/GPG artifact publication — *planned*
 - **Independent Verification Gate:**
   - Headless **QEMU/KVM + OVMF** automated boot of Live ISO → reaches live `nova-shell` desktop → runs Anaconda Web UI (`anaconda-webui`) / VM Kickstart onto virtual NVMe disk with LUKS2 + Btrfs (`@root`, `@home`, `@var_log`, `@snapshots`) → reboots cleanly into installed system. *(Not yet met; no Live ISO has been built or booted yet.)*

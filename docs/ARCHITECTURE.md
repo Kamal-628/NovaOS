@@ -380,3 +380,18 @@ The following high-priority risks and open architectural decisions must be resol
 6. **NVIDIA Proprietary Driver & Wayland Glass Shaders:** Ensuring smooth `nova-effect-glass` rendering and suspend/resume stability across Intel/AMD Mesa and optional user-installed NVIDIA drivers.
 7. **`QtWebEngine` Security Maintenance Cadence:** `nova-browser` relies on Fedora's `qt6-qtwebengine` package cadence; timely security backports must be verified in Phase 7/9.
 8. **Cross-Device Sync Protocol Scope (`nova-syncd`):** Defining whether mobile/non-Linux companion sync targets open standards only (CalDAV/CardDAV/WebDAV + local LAN `NovaDrop`) or dedicated companion apps in future releases.
+
+---
+
+## 8. Installation Layout & Staging Architecture (Phase 8.2A)
+
+Nova OS binaries, QML modules, assets, and Rust daemons support clean FHS `DESTDIR` staging using `GNUInstallDirs` (defaulting `CMAKE_INSTALL_PREFIX` to `/usr` for distribution builds) with zero hardcoded build-tree or developer home paths when configured with `-DNOVA_USE_BUILD_TREE_PATHS=OFF`:
+
+- **Executables (`${CMAKE_INSTALL_BINDIR}`, e.g. `/usr/bin`):**
+  - C++/Qt binaries (`cmake --install`): `nova-shell`, `nova-settings`, `nova-finder`, `nova-terminal`, `nova-preview`, `nova-backup`, `nova-backup-daemon`, `nova-performance`, `nova-performance-daemon`, `nova-security`, `nova-security-daemon`, `nova-updater`, `nova-updater-daemon`.
+  - Rust release system daemons (`scripts/stage-rust-daemons.sh`): `nova-backupd`, `nova-perfd`, `nova-securityd`, `nova-updaterd`.
+- **QML Modules (`${NOVA_INSTALL_QMLDIR}`, default `${CMAKE_INSTALL_LIBDIR}/qt6/qml`, e.g. `/usr/lib64/qt6/qml/Nova/*`):** `DesignSystem`, `AppKit`, `Dock`, `Launchpad`, `Shell`, `Settings`, `Finder`, `Terminal`, `Preview`, `Performance`, `Security`, `Updater`, `Backup` (installing `qmldir`, `*.qmltypes`, and `qml/*.qml`, excluding static `.a` plugin archives and build `.qrc` maps).
+- **Desktop Entries, Icons & Brand Assets:** `.desktop` launchers in `${CMAKE_INSTALL_DATADIR}/applications/`, 12 scalable SVG icons in `${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps/`, wallpapers in `${CMAKE_INSTALL_DATADIR}/novaos/wallpapers/`, `brand-tokens.json` in `${CMAKE_INSTALL_DATADIR}/novaos/`, and docs in `${CMAKE_INSTALL_DOCDIR}`.
+- **Development Artifacts (`-DNOVA_INSTALL_DEVEL=OFF` by default):** Static libraries (`*.a`) and C++ headers (`include/nova/...`) are excluded from runtime staging unless explicitly enabled.
+- **Runtime Path Resolution (`NovaRuntimePaths`):** Executables and asset directories resolve relocatable install locations (`QCoreApplication::applicationDirPath()`, `$PATH`, `NOVA_INSTALL_BINDIR`/`NOVA_INSTALL_DATADIR`, `/usr/bin`, `/usr/share/novaos`) before optional compile-time development fallbacks (`NOVA_USE_BUILD_TREE_PATHS=ON`).
+- **Remaining System Integration Artifacts (Phase 8.2B+):** RPM `.spec` files, D-Bus `.service` files, Polkit `.policy` definitions, Wayland session `.desktop` / SDDM integration, Anaconda staging install rules, and `livesys` Live ISO startup units are not yet installed.

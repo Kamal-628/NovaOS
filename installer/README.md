@@ -24,6 +24,9 @@ This directory holds Nova OS's integration artifacts for Fedora's native install
 ```bash
 ./installer/scripts/check-installer-dependencies.sh
 ./installer/scripts/validate-kickstart.sh
+./scripts/validate-staging.sh
 ```
 
-> **Note:** Live ISO creation (`livemedia-creator` / `lorax` / `mock`) and full QEMU/OVMF installation boots remain planned for Phase 8 verification once ISO tooling is installed. Do **not** run installation tools directly against host disks.
+> **Staging Status (Phase 8.2A):** C++ binaries, QML modules, `.desktop` launchers, icons, wallpapers, docs, and offline Rust release daemons (`scripts/stage-rust-daemons.sh`) now install cleanly into a `DESTDIR` staging directory with relocatable runtime path resolution (`-DNOVA_USE_BUILD_TREE_PATHS=OFF`).
+>
+> **Remaining Integration Work (Phase 8.2B+):** System-level RPM `.spec` files, D-Bus `.service` files, Polkit `.policy` rules, Wayland session `.desktop` registration, Anaconda `installer/` file install rules, `livesys` startup hooks, and Live ISO creation (`livemedia-creator` / `lorax` / `mock`) plus QEMU/OVMF installation boots remain pending before ISO builds. Do **not** run installation tools directly against host disks.
