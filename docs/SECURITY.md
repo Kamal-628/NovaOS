@@ -57,6 +57,11 @@ Nova OS aims to provide defense-in-depth equivalent to modern desktop operating 
 - **Polkit-Gated Power Profiles:** `PerformanceService` (`org.novaos.Performance1`) enforces `org.freedesktop.PolicyKit1.Authority` checks (`org.novaos.performance.set-profile`) before delegating profile changes to `power-profiles-daemon` or `tuned`, and rejects arbitrary CPU frequency overrides or thermal limit bypasses (`Custom` policy guardrail).
 - **Non-Destructive Memory Pressure Guidance:** High PSI memory pressure surfaces clear explanations and user recommendations without autonomously killing processes or writing sysctl kernel memory parameters.
 
+### 3.7 Security Center Read-Only Posture Audit (`nova-securityd` & `nova-security`)
+- **Zero-Secret Inspection:** Disk encryption checks inspect block device topology and filesystem types (`lsblk`) only; `nova-securityd` never reads keyfiles, `/etc/crypttab` secrets, LUKS headers/keyslots, or private EFI auth keys.
+- **Honest Failure & Permission Reporting:** Restricted kernel/audit paths (such as `/var/log/audit/audit.log`), disabled SELinux kernels, legacy BIOS/container environments without UEFI `efivarfs`, or unavailable `dnf5` metadata report explicit states (`Permission denied`, `Disabled`, `Unsupported`, `Unavailable`) and their exact detection sources instead of synthetic pass results or opaque scores.
+- **Polkit & Read-Only Separation:** `SecurityService` (`org.novaos.Security1`) exposes inspection data to unprivileged D-Bus clients and routes action-readiness checks (`PrepareSecurityAction`) through `nova::appkit::PolkitHelper` (`org.freedesktop.PolicyKit1.Authority`), keeping SELinux, `firewalld`, bootloader, and storage configuration read-only in this foundation release.
+
 ---
 
 ## 4. Vulnerability Reporting & Legal Compliance

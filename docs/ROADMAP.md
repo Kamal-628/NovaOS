@@ -66,7 +66,7 @@
 - **Key Deliverables:**
   - `xdg-desktop-portal-nova` & `nova-sandboxd` (Flatpak/bwrap/SELinux inspection and permission dialogs)
   - `nova-selinux` targeted policy extensions for Nova daemons
-  - `nova-security` dashboard (`firewalld`, SELinux, LUKS2/TPM2 status, app permissions)
+  - `nova-security` dashboard (`firewalld`, SELinux, LUKS2/TPM2/Secure Boot status, cached DNF5 updates, Flatpak/bwrap/Portal sandboxing via `org.novaos.Security1` & `nova-securityd`) *(In development)*
   - `nova-aid` & `nova-assistant` (pluggable local Vulkan/CPU or user-API inference with strict action-confirmation gates)
 - **Independent Verification Gate:**
   - Sandbox escape / portal spoof tests, SELinux enforcing-mode audit (`ausearch -m AVC` clean during full desktop session), and AI prompt-injection action-gate tests.

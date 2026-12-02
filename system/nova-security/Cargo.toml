@@ -6,3 +6,7 @@ license = "GPL-2.0-or-later"
 
 [lib]
 path = "src/lib.rs"
+
+[[bin]]
+name = "nova-securityd"
+path = "src/main.rs"

@@ -241,6 +241,11 @@ These four `NovaKit` C++20/Qt 6/QML frontends serve as unprivileged UI clients o
 - **Technology:** Rust `nova-performance` (`nova-perfd`) worker collecting `/proc/*`, `/sys/*`, and vendor telemetry; C++/QtDBus `nova-performance-daemon` exporting `org.novaos.Performance1` (`/org/novaos/Performance`) with Polkit (`org.freedesktop.PolicyKit1.Authority`) gating; unprivileged C++20/Qt 6/QML GUI (`nova-performance`).
 - **Security Boundaries:** GUI never parses `/proc`/`/sys` directly or runs as `root`. Profile mutations require `org.novaos.performance.set-profile` Polkit check, reject arbitrary CPU frequency/thermal limit bypasses (`Custom` read-only policy), and report kernel RAPL `PermissionDenied` states honestly without privilege escalation.
 
+#### 5.5.8 Nova Security Center (`nova-security` + `nova-security-daemon` + Rust `nova-securityd`)
+- **Purpose:** Transparent, read-only security posture dashboard covering SELinux status/AVC audit denials, `firewalld` zones/interfaces/rules, `lsblk` LUKS/dm-crypt storage encryption, UEFI Secure Boot, TPM availability, kernel boot flags, cached DNF5 security updates, and Flatpak/`bwrap`/XDG Desktop Portal sandboxing.
+- **Technology:** Unprivileged Rust `nova-security` (`nova-securityd`) inspection worker; C++/QtDBus `nova-security-daemon` exporting `org.novaos.Security1` (`/org/novaos/Security`) overlaying live `org.fedoraproject.FirewallD1` and `org.freedesktop.portal.Desktop` state alongside shared `nova::appkit::PolkitHelper`; unprivileged C++20/Qt 6/QML GUI (`nova-security`).
+- **Security Boundaries:** Strictly read-only posture inspection without root GUI escalation, never reads LUKS keyslots/passphrases/crypttab secrets, preserves honest `Disabled` / `Unsupported` / `Unavailable` / `Permission denied` states, and gates future mutating action stubs behind `org.freedesktop.PolicyKit1.Authority`.
+
 ---
 
 ### 5.6 Privileged & Background System Services (Rust Daemons)

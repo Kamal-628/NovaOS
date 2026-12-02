@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Security Center
+Comment=Real-time Fedora/Linux security posture, SELinux, FirewallD, encryption, and sandbox inspection
+Exec=nova-security
+Icon=app-security
+Categories=System;Security;Settings;
+Keywords=security;selinux;firewall;luks;encryption;secure boot;tpm;updates;sandbox;
+StartupNotify=true
