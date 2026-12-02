@@ -33,7 +33,9 @@ public:
     QString statusSummary() const noexcept { return m_statusSummary; }
 
     Q_INVOKABLE void refreshStatus();
-    AuthResult checkAction(const QString& actionId, bool allowUserInteraction = true);
+    AuthResult checkAction(const QString& actionId,
+                           bool allowUserInteraction = true,
+                           const QString& callerBusName = QString());
 
 signals:
     void statusChanged();

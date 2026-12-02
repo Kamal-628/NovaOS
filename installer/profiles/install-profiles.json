@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "distribution": "Nova OS",
+  "target_foundation": "Fedora 43+ x86_64",
+  "safety_invariants": {
+    "forbid_clearpart_all": true,
+    "forbid_hardcoded_block_devices": true,
+    "require_explicit_confirmation": true,
+    "forbid_host_disk_access_in_tests": true,
+    "forbid_encrypted_boot_efi": true
+  },
+  "storage_floors": {
+    "efi_min_mib": 500,
+    "boot_min_mib": 1024,
+    "root_min_gib": 20,
+    "recommended_disk_gib": 24,
+    "default_btrfs_compression": "zstd:1",
+    "default_luks_version": "luks2",
+    "subvolumes": [
+      { "name": "@root", "mountpoint": "/" },
+      { "name": "@home", "mountpoint": "/home" },
+      { "name": "@var_log", "mountpoint": "/var/log" },
+      { "name": "@snapshots", "mountpoint": "/.snapshots" }
+    ]
+  },
+  "profiles": [
+    {
+      "id": "standard",
+      "label": "Nova Standard Desktop",
+      "description": "Guided GPT + ESP + ext4 /boot + Btrfs (@root/@home/@var_log/@snapshots) with user-selected disk.",
+      "luks_required": false,
+      "luks_recommended": true,
+      "preserve_shared_efi": true,
+      "allow_automatic_wipe": false,
+      "requires_explicit_confirmation": true,
+      "destructive": true,
+      "read_only_default": false,
+      "anaconda_profile": "nova"
+    },
+    {
+      "id": "encrypted",
+      "label": "Nova Encrypted Workstation (LUKS2 + Btrfs)",
+      "description": "Guided installation requiring LUKS2 Argon2id container over Btrfs subvolume pool.",
+      "luks_required": true,
+      "luks_recommended": true,
+      "preserve_shared_efi": true,
+      "allow_automatic_wipe": false,
+      "requires_explicit_confirmation": true,
+      "destructive": true,
+      "read_only_default": false,
+      "anaconda_profile": "nova"
+    },
+    {
+      "id": "manual",
+      "label": "Advanced Custom Storage / Dual-Boot",
+      "description": "Manual Blivet partitioning preserving existing foreign OS EFI partitions and unrelated volumes.",
+      "luks_required": false,
+      "luks_recommended": false,
+      "preserve_shared_efi": true,
+      "allow_automatic_wipe": false,
+      "requires_explicit_confirmation": true,
+      "destructive": true,
+      "read_only_default": false,
+      "anaconda_profile": "nova"
+    },
+    {
+      "id": "vm-test",
+      "label": "Automated Disposable QEMU/KVM VM Test",
+      "description": "Isolated disposable virtual disk verification profile using virtio/vda inside ephemeral VM only.",
+      "luks_required": false,
+      "luks_recommended": false,
+      "preserve_shared_efi": false,
+      "allow_automatic_wipe": false,
+      "requires_explicit_confirmation": true,
+      "destructive": true,
+      "read_only_default": false,
+      "isolated_vm_only": true,
+      "anaconda_profile": "nova"
+    },
+    {
+      "id": "recovery",
+      "label": "Nova Recovery & Inspection Session",
+      "description": "Non-destructive read-only inspection profile for chroot, log retrieval, and snapshot recovery.",
+      "luks_required": false,
+      "luks_recommended": false,
+      "preserve_shared_efi": true,
+      "allow_automatic_wipe": false,
+      "requires_explicit_confirmation": true,
+      "destructive": false,
+      "read_only_default": true,
+      "anaconda_profile": "nova"
+    }
+  ]
+}

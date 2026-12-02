@@ -1,0 +1,30 @@
+{
+  "fixture_name": "dualboot-shared-efi-preserve",
+  "synthetic_only": true,
+  "profile_id": "manual",
+  "firmware": "UEFI",
+  "target_disk": {
+    "synthetic_id": "virt-dualboot-0",
+    "size_gib": 256,
+    "existing_partitions": [
+      { "id": "p1", "fstype": "efi", "size_mib": 512, "label": "SYSTEM" },
+      { "id": "p2", "fstype": "ntfs", "size_gib": 140, "label": "Windows" }
+    ],
+    "existing_efi_bootloaders": ["Microsoft", "Windows"],
+    "unallocated_gib": 115,
+    "mounted_partitions": []
+  },
+  "proposed_plan": {
+    "erase_confirmed": true,
+    "clearpart_all": false,
+    "format_existing_efi": false,
+    "encrypt_root": true,
+    "luks_version": "luks2",
+    "efi_size_mib": 512,
+    "boot_size_mib": 1024,
+    "root_size_gib": 110,
+    "efi_encrypted": false,
+    "subvolumes": ["@root", "@home", "@var_log", "@snapshots"]
+  },
+  "expected_valid": true
+}

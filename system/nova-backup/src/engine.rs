@@ -1050,23 +1050,18 @@ pub fn run_backup_with_hook(
     let _repo_lock = RepoLockGuard::acquire(dest_dir)?;
 
     let encrypted = passphrase.map(|p| !p.is_empty()).unwrap_or(false);
-    let mut salt = [0u8; SALT_LEN];
-    let key: Option<ZeroizingKey> = if encrypted {
-        random_bytes(&mut salt)?;
-        let pass = passphrase.unwrap_or("");
-        Some(derive_key_pbkdf2(pass, &salt, PBKDF2_ITERS)?)
-    } else {
-        None
-    };
 
     fs::create_dir_all(snapshots_dir(dest_dir))
         .and_then(|_| fs::create_dir_all(blobs_dir(dest_dir)))
         .map_err(|e| format!("Failed creating backup repository directories: {e}"))?;
     let blobs_root_fd = DirFd::open_root(&blobs_dir(dest_dir))?;
 
-    // Check prior completed backup for incremental deduplication (lock already held exclusively)
+    // Check prior completed backup for incremental deduplication (lock already held exclusively).
+    // When encrypted, reuse the compatible parent snapshot's PBKDF2 salt so deduplicated encrypted
+    // blobs from the parent remain decryptable and verifiable under this snapshot's metadata.
     let mut prior_map: HashMap<String, ManifestEntry> = HashMap::new();
     let mut parent_id = String::new();
+    let mut parent_salt: Option<[u8; SALT_LEN]> = None;
     if mode == BackupMode::Incremental {
         let existing = list_backups_unlocked(dest_dir);
         if let Some(prev_meta) = existing
@@ -1077,14 +1072,41 @@ pub fn run_backup_with_hook(
                 if let Ok(prev_manifest) =
                     load_manifest_unlocked(dest_dir, &prev_meta.id, passphrase)
                 {
-                    parent_id = prev_meta.id.clone();
-                    for entry in prev_manifest.entries {
-                        prior_map.insert(entry.rel_path.clone(), entry);
+                    if encrypted {
+                        if let Some(sv) =
+                            hex_decode(&prev_meta.salt_hex).filter(|v| v.len() == SALT_LEN)
+                        {
+                            let mut s = [0u8; SALT_LEN];
+                            s.copy_from_slice(&sv);
+                            parent_salt = Some(s);
+                            parent_id = prev_meta.id.clone();
+                            for entry in prev_manifest.entries {
+                                prior_map.insert(entry.rel_path.clone(), entry);
+                            }
+                        }
+                    } else {
+                        parent_id = prev_meta.id.clone();
+                        for entry in prev_manifest.entries {
+                            prior_map.insert(entry.rel_path.clone(), entry);
+                        }
                     }
                 }
             }
         }
     }
+
+    let mut salt = [0u8; SALT_LEN];
+    let key: Option<ZeroizingKey> = if encrypted {
+        if let Some(ps) = parent_salt {
+            salt = ps;
+        } else {
+            random_bytes(&mut salt)?;
+        }
+        let pass = passphrase.unwrap_or("");
+        Some(derive_key_pbkdf2(pass, &salt, PBKDF2_ITERS)?)
+    } else {
+        None
+    };
 
     let mut scanned = Vec::new();
     let mut skipped_symlinks = 0u64;

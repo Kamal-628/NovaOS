@@ -172,7 +172,8 @@ void DockModel::activateItem(const QString& id) {
     if (idx < 0) {
         return;
     }
-    if (id != QStringLiteral("nova-launchpad")) {
+    const bool hasExecutable = !m_entries.at(idx).execProgram.isEmpty();
+    if (id != QStringLiteral("nova-launchpad") && hasExecutable) {
         if (m_windowModel.isNull()) {
             setRunning(id, true);
         }

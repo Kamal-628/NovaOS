@@ -6,6 +6,8 @@
 
 #include "nova/appkit/NovaNotificationClient.h"
 #include "nova/appkit/NovaPreferences.h"
+#include "nova/appkit/NovaThemeController.h"
+#include "nova/appkit/NovaWallpaperController.h"
 
 namespace nova::appkit {
 
@@ -24,6 +26,8 @@ public:
     QGuiApplication& guiApp() noexcept;
     QQmlApplicationEngine& engine() noexcept;
     NovaPreferences& preferences() noexcept;
+    NovaThemeController& themeController() noexcept;
+    NovaWallpaperController& wallpaperController() noexcept;
     NovaNotificationClient& notifications() noexcept;
     bool isCompositorDecorated() const noexcept;
 
@@ -33,6 +37,8 @@ private:
     QGuiApplication m_app;
     NovaPreferences m_preferences;
     NovaNotificationClient m_notifications;
+    NovaThemeController m_themeController;
+    NovaWallpaperController m_wallpaperController;
     QQmlApplicationEngine m_engine;
     bool m_compositorDecorated = false;
 };

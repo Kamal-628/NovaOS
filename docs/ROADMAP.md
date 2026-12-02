@@ -78,22 +78,23 @@
   - `mock` build configs (`nova-x86_64.cfg`) and GitHub Actions RPM pipeline
   - Public DNF repository metadata (`createrepo_c` + GPG signing) and `NovaHub` Flatpak remote schema
   - `nova-greeter` (SDDM Wayland session integration) and Plymouth boot splash
+  - Kernel baseline integration ([KERNEL_ARCHITECTURE.md](KERNEL_ARCHITECTURE.md), [KERNEL_SECURITY.md](KERNEL_SECURITY.md)): verify Fedora `kernel` / `linux-firmware` / `microcode_ctl` / `dracut` / BLS multi-kernel retention (`installonly_limit >= 3`), plus read-only Kernel Management inspection in `nova-settings`
 - **Independent Verification Gate:**
   - Clean `mock` build of 100% of Nova RPMs from source tarballs with zero network access during build; `dnf5 install @nova-desktop` succeeds cleanly onto a minimal Fedora base VM.
 
 ## Phase 8: Installer and ISO
-- **Goal:** Deliver a bootable `x86_64` Live ISO and custom graphical installer supporting LUKS2 FDE and Btrfs subvolumes.
+- **Goal:** Deliver a bootable `x86_64` Live ISO using Fedora's native **Anaconda Web UI**, **Blivet**, **Kickstart**, and **Lorax** stack with LUKS2 FDE and Nova Btrfs subvolumes (`@root`, `@home`, `@var_log`, `@snapshots`), followed by post-install *Nova Setup Assistant* (OOBE).
 - **Key Deliverables:**
-  - `kickstart/nova-live.ks` and Lorax (`livemedia-creator`) build scripts
-  - `nova-installer` (Qt 6/QML graphical installer + storage/LUKS2/Btrfs/TPM2 backend + Setup Assistant OOBE)
-  - GitHub Actions automated ISO build + checksum/GPG artifact publication
+  - Installer architecture & safety model ([INSTALLER_ARCHITECTURE.md](INSTALLER_ARCHITECTURE.md), [INSTALLER_SECURITY.md](INSTALLER_SECURITY.md)), Anaconda profile/drop-in/Web UI branding/opener (`installer/`), `nova-live.ks` & `nova-install.ks`, and non-destructive validation tests (`tst_installer`) — *foundation implemented*
+  - Lorax (`livemedia-creator` / `mkksiso`) Live ISO build scripts (requires installing `lorax`, `livemedia-creator`, `mock`) and *Nova Setup Assistant* OOBE integration — *planned*
+  - GitHub Actions automated ISO build + checksum/GPG artifact publication — *planned*
 - **Independent Verification Gate:**
-  - Headless **QEMU/KVM + OVMF** automated boot of Live ISO → reaches live `nova-shell` desktop → runs automated `nova-installer` onto virtual NVMe disk with LUKS2 + Btrfs → reboots cleanly into installed system.
+  - Headless **QEMU/KVM + OVMF** automated boot of Live ISO → reaches live `nova-shell` desktop → runs Anaconda Web UI (`anaconda-webui`) / VM Kickstart onto virtual NVMe disk with LUKS2 + Btrfs (`@root`, `@home`, `@var_log`, `@snapshots`) → reboots cleanly into installed system. *(Not yet met; no Live ISO has been built or booted yet.)*
 
 ## Phase 9: Testing and Public Beta
 - **Goal:** Validate real-world hardware compatibility, performance, security posture, and public upgrade paths.
 - **Key Deliverables:**
-  - Hardware Compatibility Matrix testing (Intel/AMD laptops, precision trackpads, Wi-Fi/BT chipsets, multi-monitor USB-C docks, TPM2)
+  - Hardware Compatibility Matrix testing ([KERNEL_TESTING.md](KERNEL_TESTING.md): Intel/AMD CPUs & iGPUs, hybrid NVIDIA opt-in, precision trackpads, Wi-Fi/BT chipsets, suspend/resume, thermals, multi-monitor external displays, TPM2, and multi-kernel BLS recovery)
   - Public Beta ISO release & public DNF/Flatpak mirror load testing
   - External security audit of `nova-vaultd`, `nova-updated`, `nova-sandboxd`, and Polkit policies
   - Automated crash/bug triage workflow (opt-in diagnostic bundle generator, zero silent telemetry)

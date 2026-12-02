@@ -72,6 +72,11 @@ Nova OS aims to provide defense-in-depth equivalent to modern desktop operating 
 - **Symlink & Traversal Containment:** `nova-backupd` refuses symlinks pointing outside the selected backup source scope, refuses `..` traversal and protected OS roots (`/`, `/boot`, `/usr`, `/etc`, `/proc`, `/sys`, `/dev`), verifies manifest digests/AEAD tags and blob SHA-256 hashes before restoring, requires explicit overwrite confirmation on file conflicts, and never deletes the sole remaining valid backup.
 - **Privilege Separation:** GUI runs unprivileged over `org.novaos.Backup1`; external/system backup paths and schedule policy changes require `PolkitHelper` authorization.
 
+### 3.10 Installer & Storage Safety Boundaries (`installer/`)
+- **No Unattended Host Wipe:** Nova OS Kickstarts and Anaconda configurations omit `clearpart --all` and forbid hardcoded `/dev/sda` or `/dev/nvme0n1` target paths; guided and manual installations require interactive confirmation (`docs/INSTALLER_SECURITY.md`).
+- **Dual-Boot & Firmware Preservation:** Shared FAT32 EFI System Partitions with existing OS loaders are preserved by default in manual/dual-boot workflows, and encrypted `/boot/efi` configurations are rejected.
+- **Web UI Opener Boundary & Non-Destructive CI:** `installer/anaconda/nova-webui-opener` permits only loopback URLs (`127.0.0.1` / `localhost`), and all installer validation tests (`tst_installer`) execute strictly against temporary files and synthetic JSON disk fixtures with zero real block-device writes.
+
 ---
 
 ## 4. Vulnerability Reporting & Legal Compliance

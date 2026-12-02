@@ -324,14 +324,19 @@ These four `NovaKit` C++20/Qt 6/QML frontends serve as unprivileged UI clients o
 ---
 
 ### 5.7 Installer, Live ISO & Public Repositories
-- **Purpose:** Package Nova OS into public RPM/Flatpak repositories and produce a bootable UEFI/BIOS Live ISO with a modern graphical installer (`nova-installer`).
-- **Technology:** `mock`, `dnf5`/`createrepo_c`, Fedora Kickstart (`*.ks`), `lorax` (`livemedia-creator`), `nova-installer` (C++20 + Qt 6 + QML + `NovaKit` + `udisks2`/`cryptsetup`/`btrfs-progs`), GitHub Actions + QEMU/OVMF.
-- **Internal Architecture:** See [ADR-0005](decisions/ADR-0005-iso-build-system.md). `nova-installer` drives storage partitioning, LUKS2 encryption, Btrfs subvolume creation, rootfs deployment, and bootloader setup, followed by first-boot *Nova Setup Assistant* OOBE.
+- **Purpose:** Package Nova OS into public RPM/Flatpak repositories and produce a bootable UEFI/BIOS Live ISO built on Fedora's native Anaconda installation stack.
+- **Technology:** **Anaconda** (`anaconda-core`, `anaconda-webui` over `cockpit-ws`, `anaconda-tui`, `python3-blivet`), Fedora Kickstart (`installer/kickstart/*.ks`, `pykickstart`), Cockpit PatternFly v6 Nova CSS branding (`installer/branding/nova-branding.css`), `lorax` (`livemedia-creator` / `mkksiso` — planned when ISO tooling is installed), `mock` / `createrepo_c`, and post-reboot *Nova Setup Assistant* (Qt 6/QML OOBE).
+- **Internal Architecture:** See [INSTALLER_ARCHITECTURE.md](INSTALLER_ARCHITECTURE.md), [INSTALLER_SECURITY.md](INSTALLER_SECURITY.md), and [ADR-0005](decisions/ADR-0005-iso-build-system.md). Storage probing, GPT/ESP/BIOS Boot layout, LUKS2 encryption, Btrfs subvolume creation (`@root`, `@home`, `@var_log`, `@snapshots` with `zstd:1`), and GRUB2/BLS configuration run inside upstream Anaconda + Blivet modules guided by `installer/profiles/nova-default.conf` and `installer/config/nova-installer.conf` rather than an independent Nova partitioner.
 - **Dependencies:** `mock`, `lorax`, `pykickstart`, `udisks2`, `cryptsetup`, `btrfs-progs`, `grub2-efi-x64`, `shim-x64`.
 - **APIs:** `udisks2` D-Bus API, `systemd-cryptenroll`, `org.novaos.Installer1` internal storage worker socket/D-Bus interface (Polkit/live-root authenticated).
 - **Security Boundaries:** All RPMs, repodata (`repomd.xml.asc`), and release ISOs signed with offline/HSM-backed GPG release keys; `nova-installer` authenticates disk destruction actions in live environment and generates unique per-install LUKS2 volume keys and SSH/machine-id entropy.
 - **Testing Strategy:** Kickstart syntax validation, `mock` reproducible package builds, automated QEMU/OVMF UEFI boot + automated install-to-virtual-disk smoke test.
 - **Implementation Milestones:** Phase 7 (Fedora Distribution), Phase 8 (Installer & ISO), Phase 9 (Testing & Public Beta), Phase 10 (Stable Public Release).
+
+### 5.8 Linux Kernel, Firmware & Boot Strategy
+- **Purpose:** Provide the core hardware enablement, DRM/KMS Wayland primitives, Btrfs/LUKS2 storage, SELinux/Lockdown LSMs, and power/thermal subsystem using official stable Fedora release kernels without maintaining a downstream kernel fork.
+- **Technology:** Official Fedora `kernel`, `kernel-core`, `kernel-modules`, `kernel-modules-extra`, `linux-firmware`, `microcode_ctl`, `amd-ucode-firmware`, `dracut`, `grub2-efi-x64` / `shim-x64` / `grubby` (BLS), `zram-generator`, and optional `kernel-devel-matched` / `akmods` / `dkms` for external driver builds.
+- **Architecture & Policy:** See [KERNEL_ARCHITECTURE.md](KERNEL_ARCHITECTURE.md), [KERNEL_SECURITY.md](KERNEL_SECURITY.md), and [KERNEL_TESTING.md](KERNEL_TESTING.md). Retains >= 3 installed kernels (`installonly_limit`), protects the booted and sole known-good kernels from automatic removal, preserves UEFI Secure Boot + Kernel Lockdown, and documents a read-only Kernel Management inspection view in future `nova-settings`.
 
 ---
 
@@ -371,7 +376,7 @@ The following high-priority risks and open architectural decisions must be resol
 2. **Global Menu Coverage for Non-Qt Applications:** GTK4, Electron, and Flatpak apps vary in `DBusMenu` support; `nova-menubar` must provide graceful fallback behavior and consistent shortcut routing.
 3. **KVM/Fedora Runner Availability for Lorax ISO CI:** Standard GitHub-hosted runners may lack nested `/dev/kvm` or Fedora host kernels for `livemedia-creator`; self-hosted KVM-capable Fedora runners vs. containerized `--no-virt` builds remain an infrastructure decision for Phase 7–8.
 4. **Bootloader Choice (GRUB2 BLS vs. `systemd-boot`):** Fedora `x86_64` defaults to GRUB2 + BLS with `shimx64.efi` Secure Boot compatibility, whereas `systemd-boot` simplifies BLS snapshot selection; final bootloader decision requires an ADR before Phase 8.
-5. **Installer Storage Backend (`blivet` vs. Custom Rust/D-Bus Worker):** Reusing Fedora's battle-tested `python3-blivet` library vs. writing a minimal Rust `parted`/`cryptsetup`/`btrfs` worker for `nova-installer` remains open until Phase 8 prototyping.
+5. **Installer Storage Engine Decision:** Resolved for foundation phase in favor of Fedora's native **Anaconda + `python3-blivet` + `anaconda-webui`** stack (`docs/INSTALLER_ARCHITECTURE.md`) instead of building an independent custom partitioner; Phase 8 ISO composition (`lorax` / `livemedia-creator`) and OOBE handoff remain to be verified end-to-end in QEMU/OVMF.
 6. **NVIDIA Proprietary Driver & Wayland Glass Shaders:** Ensuring smooth `nova-effect-glass` rendering and suspend/resume stability across Intel/AMD Mesa and optional user-installed NVIDIA drivers.
 7. **`QtWebEngine` Security Maintenance Cadence:** `nova-browser` relies on Fedora's `qt6-qtwebengine` package cadence; timely security backports must be verified in Phase 7/9.
 8. **Cross-Device Sync Protocol Scope (`nova-syncd`):** Defining whether mobile/non-Linux companion sync targets open standards only (CalDAV/CardDAV/WebDAV + local LAN `NovaDrop`) or dedicated companion apps in future releases.

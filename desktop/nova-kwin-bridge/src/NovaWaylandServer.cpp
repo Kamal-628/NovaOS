@@ -18,6 +18,9 @@ NovaWaylandServer::NovaWaylandServer(QObject* parent) : QObject(parent) {}
 
 NovaWaylandServer::~NovaWaylandServer() {
     for (QProcess* proc : findChildren<QProcess*>()) {
+        // Prevent finished() signals from firing into half-destroyed ShellController slots
+        // when shutting down child Wayland clients during destructor teardown.
+        proc->disconnect(this);
         if (proc->state() != QProcess::NotRunning) {
             proc->terminate();
             if (!proc->waitForFinished(500)) {
@@ -40,9 +43,13 @@ bool NovaWaylandServer::start(QWindow* hostWindow, const QString& preferredSocke
     m_compositor->setSocketName(sock.toUtf8());
 
     m_output = std::make_unique<QWaylandQuickOutput>(m_compositor.get(), hostWindow);
-    const QSize initialSize = (hostWindow != nullptr && hostWindow->size().isValid())
-                                  ? hostWindow->size()
-                                  : QSize(1280, 800);
+    QSize initialSize = (hostWindow != nullptr && hostWindow->size().isValid())
+                            ? hostWindow->size()
+                            : QSize(1280, 800);
+    const QSize authoritativeSize = m_displayModel.primaryResolution();
+    if (hostWindow == nullptr && authoritativeSize.isValid() && !authoritativeSize.isEmpty()) {
+        initialSize = authoritativeSize;
+    }
     m_output->addMode(QWaylandOutputMode(initialSize, 60000), true);
     m_output->setSizeFollowsWindow(hostWindow != nullptr);
     m_output->setManufacturer(QStringLiteral("NovaOS"));
@@ -65,8 +72,9 @@ bool NovaWaylandServer::start(QWindow* hostWindow, const QString& preferredSocke
 
     m_xdgOutputManager = std::make_unique<QWaylandXdgOutputManagerV1>(m_compositor.get());
     m_xdgOutput = std::make_unique<QWaylandXdgOutputV1>(m_output.get(), m_xdgOutputManager.get());
-    m_xdgOutput->setName(QStringLiteral("NOVA-1"));
-    m_xdgOutput->setDescription(QStringLiteral("Nova OS Primary Output"));
+    const QString primaryOutName = m_displayModel.primaryOutputName();
+    m_xdgOutput->setName(primaryOutName.isEmpty() ? QStringLiteral("NOVA-1") : primaryOutName);
+    m_xdgOutput->setDescription(m_displayModel.summaryText());
     m_xdgOutput->setLogicalPosition(QPoint(0, 0));
     m_xdgOutput->setLogicalSize(initialSize);
 

@@ -54,11 +54,14 @@ public:
     void stopService();
 
     QString collectStatusJson();
-    QString refreshMetadata(QString& errorNameOut, QString& errorMsgOut);
+    QString refreshMetadata(QString& errorNameOut,
+                            QString& errorMsgOut,
+                            const QString& callerBusName = QString());
     QString planSnapshotAction(const QString& action,
                                const QString& snapshotId,
                                QString& errorNameOut,
-                               QString& errorMsgOut);
+                               QString& errorMsgOut,
+                               const QString& callerBusName = QString());
     QString verifyRpmPackage(const QString& rpmPath,
                              QString& errorNameOut,
                              QString& errorMsgOut);

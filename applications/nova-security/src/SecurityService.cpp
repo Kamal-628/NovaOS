@@ -149,7 +149,7 @@ QString SecurityDbusAdaptor::PrepareSecurityAction(const QString& actionId, cons
     }
     QString errName;
     QString errMsg;
-    const QString result = m_service->prepareSecurityAction(actionId, errName, errMsg);
+    const QString result = m_service->prepareSecurityAction(actionId, errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -525,7 +525,8 @@ void SecurityService::enrichAssessmentJson(QString& json) {
 
 QString SecurityService::prepareSecurityAction(const QString& actionId,
                                                QString& errorNameOut,
-                                               QString& errorMsgOut) {
+                                               QString& errorMsgOut,
+                                               const QString& callerBusName) {
     const QString trimmed = actionId.trimmed();
     if (!isSupportedPreparedAction(trimmed)) {
         errorNameOut = QStringLiteral("org.novaos.Security1.Error.InvalidAction");
@@ -534,7 +535,7 @@ QString SecurityService::prepareSecurityAction(const QString& actionId,
     }
 
     m_polkit.refreshStatus();
-    const auto auth = m_polkit.checkAction(trimmed, false);
+    const auto auth = m_polkit.checkAction(trimmed, false, callerBusName);
     if (auth == nova::appkit::PolkitHelper::AuthResult::Denied) {
         errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
         errorMsgOut = QStringLiteral("Polkit authorization denied for '%1'.").arg(trimmed);

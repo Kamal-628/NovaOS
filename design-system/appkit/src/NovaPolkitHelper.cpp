@@ -5,6 +5,7 @@
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusMetaType>
+#include <QFile>
 
 namespace nova::appkit::detail {
 
@@ -68,6 +69,28 @@ void ensurePolkitMetaTypes() {
     }();
     Q_UNUSED(registered);
 }
+quint64 readSelfStartTimeJiffies() {
+    QFile statFile(QStringLiteral("/proc/self/stat"));
+    if (!statFile.open(QIODevice::ReadOnly)) {
+        return 0;
+    }
+    const QByteArray raw = statFile.readAll();
+    const int rparen = raw.lastIndexOf(')');
+    if (rparen < 0) {
+        return 0;
+    }
+    const QList<QByteArray> tail = raw.mid(rparen + 2).split(' ');
+    // Field 22 in /proc/self/stat is index 19 after comm (field 2) + space.
+    if (tail.size() > 19) {
+        bool ok = false;
+        const quint64 val = tail.at(19).toULongLong(&ok);
+        if (ok) {
+            return val;
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 PolkitHelper::PolkitHelper(const QDBusConnection& bus, QObject* parent)
@@ -92,16 +115,24 @@ void PolkitHelper::refreshStatus() {
     }
 }
 
-PolkitHelper::AuthResult PolkitHelper::checkAction(const QString& actionId, bool allowUserInteraction) {
+PolkitHelper::AuthResult PolkitHelper::checkAction(const QString& actionId,
+                                                   bool allowUserInteraction,
+                                                   const QString& callerBusName) {
     refreshStatus();
     if (!m_available) {
         return AuthResult::ServiceUnavailable;
     }
 
     detail::PolkitSubject subject;
-    subject.kind = QStringLiteral("unix-process");
-    subject.details.insert(QStringLiteral("pid"), static_cast<uint>(QCoreApplication::applicationPid()));
-    subject.details.insert(QStringLiteral("start-time"), static_cast<quint64>(0));
+    const QString trimmedCaller = callerBusName.trimmed();
+    if (!trimmedCaller.isEmpty()) {
+        subject.kind = QStringLiteral("system-bus-name");
+        subject.details.insert(QStringLiteral("name"), trimmedCaller);
+    } else {
+        subject.kind = QStringLiteral("unix-process");
+        subject.details.insert(QStringLiteral("pid"), static_cast<uint>(QCoreApplication::applicationPid()));
+        subject.details.insert(QStringLiteral("start-time"), readSelfStartTimeJiffies());
+    }
 
     QDBusMessage call = QDBusMessage::createMethodCall(
         QStringLiteral("org.freedesktop.PolicyKit1"),

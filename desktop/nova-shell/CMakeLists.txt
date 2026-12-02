@@ -1,7 +1,34 @@
-qt_add_executable(nova-shell
-    src/main.cpp
+qt_add_library(NovaShellLib STATIC
+    src/PowerStatusMonitor.cpp
+    src/PowerStatusMonitor.h
     src/ShellController.cpp
     src/ShellController.h
+)
+
+target_include_directories(NovaShellLib
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+)
+
+target_link_libraries(NovaShellLib
+    PUBLIC
+        Qt6::Core
+        Qt6::Gui
+        Qt6::DBus
+        Qt6::Quick
+        Qt6::WaylandCompositor
+        Qt6::WaylandCompositorXdgShell
+        NovaDesignSystem
+        NovaAppKit
+        NovaKWinBridge
+        NovaDock
+        NovaLaunchpad
+)
+
+nova_apply_compiler_options(NovaShellLib)
+
+qt_add_executable(nova-shell
+    src/main.cpp
 )
 
 qt_add_qml_module(nova-shell
@@ -17,19 +44,11 @@ qt_add_qml_module(nova-shell
 
 target_link_libraries(nova-shell
     PRIVATE
-        Qt6::Core
-        Qt6::Gui
-        Qt6::DBus
-        Qt6::Quick
         Qt6::QuickControls2
-        Qt6::WaylandCompositor
-        Qt6::WaylandCompositorXdgShell
-        NovaDesignSystem
+        NovaShellLib
         NovaDesignSystemplugin
-        NovaKWinBridge
-        NovaDock
+        NovaAppKitplugin
         NovaDockplugin
-        NovaLaunchpad
         NovaLaunchpadplugin
 )
 

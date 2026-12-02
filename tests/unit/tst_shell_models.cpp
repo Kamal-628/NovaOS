@@ -15,6 +15,11 @@ private slots:
         dock.activateItem(QStringLiteral("nova-settings"));
         QVERIFY(dock.isRunning(QStringLiteral("nova-settings")));
         QCOMPARE(dock.activeAppId(), QStringLiteral("nova-settings"));
+
+        // Planned entries with empty execProgram (e.g. nova-browser) must not claim running/active state
+        dock.activateItem(QStringLiteral("nova-browser"));
+        QVERIFY(!dock.isRunning(QStringLiteral("nova-browser")));
+        QCOMPARE(dock.activeAppId(), QStringLiteral("nova-settings"));
     }
 
     void launchpadFiltersApplications() {

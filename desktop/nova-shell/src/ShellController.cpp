@@ -5,16 +5,84 @@
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusInterface>
-#include <QDBusReply>
+#include <QDBusMessage>
+#include <QDBusPendingCall>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <QVariantMap>
 #include <QWindow>
 
 namespace nova::shell {
 
-ShellController::ShellController(QObject* parent) : QObject(parent) {
+namespace {
+
+QVariantMap makeMenuEntry(const QString& label,
+                          const QString& actionId,
+                          const QString& shortcut = QString(),
+                          bool enabled = true,
+                          const QString& tooltip = QString()) {
+    QVariantMap item;
+    item.insert(QStringLiteral("label"), label);
+    item.insert(QStringLiteral("actionId"), actionId);
+    item.insert(QStringLiteral("shortcut"), shortcut);
+    item.insert(QStringLiteral("enabled"), enabled);
+    if (!tooltip.isEmpty()) {
+        item.insert(QStringLiteral("tooltip"), tooltip);
+    }
+    return item;
+}
+
+QVariantMap makeMenuSeparator() {
+    QVariantMap item;
+    item.insert(QStringLiteral("separator"), true);
+    return item;
+}
+
+}  // namespace
+
+ShellController::ShellController(QObject* parent)
+    : QObject(parent),
+      m_themeController(nova::designsystem::NovaTheme::instance(), true),
+      m_wallpaperController(true),
+      m_shellPreferences(QStringLiteral("nova-shell")) {
+    if (m_shellPreferences.contains(QStringLiteral("menubar/showDisplayBadge"))) {
+        m_showMenuBarDisplayBadge =
+            m_shellPreferences.value(QStringLiteral("menubar/showDisplayBadge"), true).toBool();
+    }
+    if (m_shellPreferences.contains(QStringLiteral("menubar/showClock"))) {
+        m_showMenuBarClock =
+            m_shellPreferences.value(QStringLiteral("menubar/showClock"), true).toBool();
+    }
+
+    if (QCoreApplication::instance() != nullptr) {
+        connect(QCoreApplication::instance(),
+                &QCoreApplication::aboutToQuit,
+                &m_themeController,
+                &nova::appkit::NovaThemeController::sync);
+        connect(QCoreApplication::instance(),
+                &QCoreApplication::aboutToQuit,
+                &m_wallpaperController,
+                &nova::appkit::NovaWallpaperController::sync);
+        connect(QCoreApplication::instance(),
+                &QCoreApplication::aboutToQuit,
+                &m_shellPreferences,
+                &nova::appkit::NovaPreferences::sync);
+    }
+
+    connect(&m_powerMonitor, &PowerStatusMonitor::powerChanged, this, [this]() {
+        const QString nextPower = m_powerMonitor.summaryText();
+        if (m_powerStatusText != nextPower) {
+            m_powerStatusText = nextPower;
+            emit systemIndicatorsChanged();
+        } else {
+            emit systemIndicatorsChanged();
+        }
+    });
+
     m_dockModel.bindWindowModel(m_waylandServer.windowModel());
     m_launcherModel.loadSystemApplications();
     updateMenuForApp(QStringLiteral("nova-shell"), QStringLiteral("Nova Shell"));
@@ -51,6 +119,22 @@ ShellController::ShellController(QObject* parent) : QObject(parent) {
                                     .arg(appId)
                                     .arg(exitCode));
             });
+
+    m_wallpaperController.updateKnownMonitors(m_waylandServer.displayModel()->toVariantList());
+    connect(m_waylandServer.displayModel(),
+            &nova::compositor::DisplayModel::displaysChanged,
+            this,
+            [this]() {
+                m_wallpaperController.updateKnownMonitors(m_waylandServer.displayModel()->toVariantList());
+                emit displayOutputsChanged();
+                QDBusConnection bus = QDBusConnection::sessionBus();
+                if (bus.isConnected()) {
+                    bus.send(QDBusMessage::createSignal(
+                        QStringLiteral("/Shell"),
+                        QStringLiteral("org.novaos.Shell1"),
+                        QStringLiteral("displayOutputsChanged")));
+                }
+            });
 }
 
 void ShellController::registerDBusService() {
@@ -85,6 +169,14 @@ nova::launchpad::LauncherModel* ShellController::launcherModel() noexcept {
     return &m_launcherModel;
 }
 
+PowerStatusMonitor* ShellController::powerMonitor() noexcept {
+    return &m_powerMonitor;
+}
+
+nova::appkit::NovaWallpaperController* ShellController::wallpaperController() noexcept {
+    return &m_wallpaperController;
+}
+
 QString ShellController::activeAppTitle() const {
     return m_activeAppTitle;
 }
@@ -116,6 +208,9 @@ void ShellController::setLaunchpadOpen(bool open) {
     if (open) {
         setMissionControlOpen(false);
         setAppSwitcherOpen(false);
+        setPowerPopoverOpen(false);
+        setShellPreferencesOpen(false);
+        closeInfoSheet();
     }
     m_launchpadOpen = open;
     emit launchpadOpenChanged();
@@ -132,6 +227,9 @@ void ShellController::setMissionControlOpen(bool open) {
     if (open) {
         setLaunchpadOpen(false);
         setAppSwitcherOpen(false);
+        setPowerPopoverOpen(false);
+        setShellPreferencesOpen(false);
+        closeInfoSheet();
         m_waylandServer.kwinClient()->toggleOverviewEffect();
     }
     m_missionControlOpen = open;
@@ -149,6 +247,7 @@ void ShellController::setAppSwitcherOpen(bool open) {
     if (open) {
         setLaunchpadOpen(false);
         setMissionControlOpen(false);
+        setPowerPopoverOpen(false);
     }
     m_appSwitcherOpen = open;
     emit appSwitcherOpenChanged();
@@ -158,12 +257,147 @@ QString ShellController::statusBanner() const noexcept {
     return m_statusBanner;
 }
 
+bool ShellController::powerPopoverOpen() const noexcept {
+    return m_powerPopoverOpen;
+}
+
+void ShellController::setPowerPopoverOpen(bool open) {
+    if (m_powerPopoverOpen == open) {
+        return;
+    }
+    if (open) {
+        setLaunchpadOpen(false);
+        setMissionControlOpen(false);
+        setShellPreferencesOpen(false);
+        closeInfoSheet();
+        m_powerMonitor.refresh();
+    }
+    m_powerPopoverOpen = open;
+    emit overlaysChanged();
+}
+
+bool ShellController::shellPreferencesOpen() const noexcept {
+    return m_shellPreferencesOpen;
+}
+
+void ShellController::setShellPreferencesOpen(bool open) {
+    if (m_shellPreferencesOpen == open) {
+        return;
+    }
+    if (open) {
+        setLaunchpadOpen(false);
+        setMissionControlOpen(false);
+        setPowerPopoverOpen(false);
+        closeInfoSheet();
+    }
+    m_shellPreferencesOpen = open;
+    emit overlaysChanged();
+}
+
+int ShellController::shellPreferencesTab() const noexcept {
+    return m_shellPreferencesTab;
+}
+
+void ShellController::setShellPreferencesTab(int tab) {
+    const int clamped = qBound(0, tab, 2);
+    if (m_shellPreferencesTab == clamped) {
+        return;
+    }
+    m_shellPreferencesTab = clamped;
+    emit overlaysChanged();
+}
+
+bool ShellController::lockScreenOpen() const noexcept {
+    return m_lockScreenOpen;
+}
+
+void ShellController::setLockScreenOpen(bool open) {
+    if (m_lockScreenOpen == open) {
+        return;
+    }
+    if (open) {
+        closeOverlays();
+    }
+    m_lockScreenOpen = open;
+    emit overlaysChanged();
+}
+
+QString ShellController::infoSheetKind() const noexcept {
+    return m_infoSheetKind;
+}
+
+QString ShellController::pendingSessionAction() const noexcept {
+    return m_pendingSessionAction;
+}
+
+bool ShellController::showMenuBarDisplayBadge() const noexcept {
+    return m_showMenuBarDisplayBadge;
+}
+
+void ShellController::setShowMenuBarDisplayBadge(bool show) {
+    if (m_showMenuBarDisplayBadge == show) {
+        return;
+    }
+    m_showMenuBarDisplayBadge = show;
+    m_shellPreferences.setValue(QStringLiteral("menubar/showDisplayBadge"), show);
+    emit shellUiPrefsChanged();
+}
+
+bool ShellController::showMenuBarClock() const noexcept {
+    return m_showMenuBarClock;
+}
+
+void ShellController::setShowMenuBarClock(bool show) {
+    if (m_showMenuBarClock == show) {
+        return;
+    }
+    m_showMenuBarClock = show;
+    m_shellPreferences.setValue(QStringLiteral("menubar/showClock"), show);
+    emit shellUiPrefsChanged();
+}
+
+QString ShellController::lastRequestedSettingsPage() const noexcept {
+    return m_lastRequestedSettingsPage;
+}
+
 void ShellController::toggleLaunchpad() {
     setLaunchpadOpen(!m_launchpadOpen);
 }
 
 void ShellController::toggleMissionControl() {
     setMissionControlOpen(!m_missionControlOpen);
+}
+
+void ShellController::togglePowerPopover() {
+    setPowerPopoverOpen(!m_powerPopoverOpen);
+}
+
+void ShellController::closeOverlays() {
+    setLaunchpadOpen(false);
+    setMissionControlOpen(false);
+    setAppSwitcherOpen(false);
+    setPowerPopoverOpen(false);
+    setShellPreferencesOpen(false);
+    closeInfoSheet();
+}
+
+void ShellController::closeInfoSheet() {
+    if (m_infoSheetKind.isEmpty() && m_pendingSessionAction.isEmpty()) {
+        return;
+    }
+    m_infoSheetKind.clear();
+    m_pendingSessionAction.clear();
+    emit overlaysChanged();
+}
+
+void ShellController::openInfoSheet(const QString& kind, const QString& sessionAction) {
+    setLaunchpadOpen(false);
+    setMissionControlOpen(false);
+    setPowerPopoverOpen(false);
+    setShellPreferencesOpen(false);
+    m_infoSheetKind = kind;
+    m_pendingSessionAction = sessionAction;
+    emit overlaysChanged();
 }
 
 void ShellController::toggleAppSwitcher() {
@@ -192,14 +426,60 @@ QString ShellController::resolveNovaBinary(const QString& binaryName) const {
     return QStandardPaths::findExecutable(binaryName);
 }
 
+void ShellController::openSettingsPage(const QString& pageKey) {
+    setLaunchpadOpen(false);
+    setMissionControlOpen(false);
+    setPowerPopoverOpen(false);
+    setShellPreferencesOpen(false);
+    closeInfoSheet();
+
+    const QString normalizedPage = pageKey.trimmed();
+    m_lastRequestedSettingsPage = normalizedPage.isEmpty() ? QStringLiteral("appearance") : normalizedPage;
+    emit settingsPageRequested(m_lastRequestedSettingsPage);
+
+    auto* wm = m_waylandServer.windowModel();
+    if (wm->isAppRunning(QStringLiteral("nova-settings"))) {
+        wm->activateOrFocusApp(QStringLiteral("nova-settings"));
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        if (bus.isConnected() && !normalizedPage.isEmpty()) {
+            QDBusMessage msg = QDBusMessage::createMethodCall(
+                QStringLiteral("org.novaos.Settings1"),
+                QStringLiteral("/Settings"),
+                QStringLiteral("org.novaos.Settings1"),
+                QStringLiteral("openPage"));
+            msg << normalizedPage;
+            bus.asyncCall(msg);
+        }
+        setStatusBanner(QStringLiteral("Focused System Settings (%1)").arg(m_lastRequestedSettingsPage));
+        return;
+    }
+
+    const QString program = resolveNovaBinary(QStringLiteral("nova-settings"));
+    QStringList args;
+    if (!normalizedPage.isEmpty()) {
+        args << QStringLiteral("--page") << normalizedPage;
+    }
+    if (!program.isEmpty() && m_waylandServer.launchWaylandApplication(QStringLiteral("nova-settings"), program, args)) {
+        setStatusBanner(QStringLiteral("Opened System Settings (%1)").arg(m_lastRequestedSettingsPage));
+        return;
+    }
+
+    setStatusBanner(QStringLiteral("System Settings page queued: %1").arg(m_lastRequestedSettingsPage));
+}
+
 void ShellController::activateApplication(const QString& appId) {
     if (appId == QStringLiteral("nova-launchpad")) {
         toggleLaunchpad();
         return;
     }
+    if (appId == QStringLiteral("nova-settings")) {
+        openSettingsPage();
+        return;
+    }
 
     setLaunchpadOpen(false);
     setMissionControlOpen(false);
+    setPowerPopoverOpen(false);
 
     auto* wm = m_waylandServer.windowModel();
     if (wm->isAppRunning(appId)) {
@@ -219,9 +499,7 @@ void ShellController::activateApplication(const QString& appId) {
         args = info.value(QStringLiteral("execArgs")).toStringList();
     }
 
-    if (appId == QStringLiteral("nova-settings") || program == QLatin1String("nova-settings")) {
-        program = resolveNovaBinary(QStringLiteral("nova-settings"));
-    } else if (appId == QStringLiteral("nova-finder") || program == QLatin1String("nova-finder")) {
+    if (appId == QStringLiteral("nova-finder") || program == QLatin1String("nova-finder")) {
         program = resolveNovaBinary(QStringLiteral("nova-finder"));
     } else if (appId == QStringLiteral("nova-terminal") || program == QLatin1String("nova-terminal")) {
         program = resolveNovaBinary(QStringLiteral("nova-terminal"));
@@ -252,8 +530,230 @@ void ShellController::activateApplication(const QString& appId) {
         return;
     }
 
-    updateMenuForApp(appId, displayName);
     setStatusBanner(QStringLiteral("'%1' is a Phase 4 planned application (not implemented yet)").arg(displayName));
+}
+
+QVariantList ShellController::displayOutputs() {
+    return m_waylandServer.displayModel()->toVariantList();
+}
+
+QVariantList ShellController::menuItemsForTopMenu(const QString& menuName) {
+    QVariantList items;
+    const auto* wm = m_waylandServer.windowModel();
+    const int activeId = wm->activeWindowId();
+    const bool hasWindow = activeId >= 0;
+
+    if (menuName == QLatin1String("Nova")) {
+        items << makeMenuEntry(QStringLiteral("About Nova OS"),
+                               QStringLiteral("about-nova"),
+                               QString(),
+                               true,
+                               QStringLiteral("View Nova OS system and session details"))
+              << makeMenuEntry(QStringLiteral("System Settings..."),
+                               QStringLiteral("open-settings"),
+                               QString(),
+                               true,
+                               QStringLiteral("Configure appearance, network, power, and hardware"))
+              << makeMenuSeparator()
+              << makeMenuEntry(QStringLiteral("Lock Screen"),
+                               QStringLiteral("lock-screen"),
+                               QString(),
+                               true,
+                               QStringLiteral("Lock the Nova Shell session overlay"))
+              << makeMenuSeparator()
+              << makeMenuEntry(QStringLiteral("Log Out..."), QStringLiteral("logout-prompt"))
+              << makeMenuEntry(QStringLiteral("Restart..."), QStringLiteral("restart-prompt"))
+              << makeMenuEntry(QStringLiteral("Shut Down..."), QStringLiteral("shutdown-prompt"));
+        return items;
+    }
+
+    if (menuName == QLatin1String("Nova Shell")) {
+        items << makeMenuEntry(QStringLiteral("Shell Preferences..."),
+                               QStringLiteral("shell-prefs"),
+                               QStringLiteral("⌘,"),
+                               true,
+                               QStringLiteral("Configure Nova Shell, Dock, Menu Bar, and Desktop behavior"))
+              << makeMenuSeparator()
+              << makeMenuEntry(QStringLiteral("Appearance..."),
+                               QStringLiteral("shell-appearance"),
+                               QString(),
+                               true,
+                               QStringLiteral("Open Appearance & Accent Color settings"))
+              << makeMenuEntry(QStringLiteral("Dock Settings..."), QStringLiteral("shell-dock-settings"))
+              << makeMenuEntry(QStringLiteral("Menu Bar Settings..."), QStringLiteral("shell-menubar-settings"))
+              << makeMenuEntry(QStringLiteral("Desktop Settings..."), QStringLiteral("shell-desktop-settings"))
+              << makeMenuSeparator()
+              << makeMenuEntry(QStringLiteral("Reload Shell State"),
+                               QStringLiteral("shell-reload"),
+                               QString(),
+                               true,
+                               QStringLiteral("Safely reload theme and hardware indicators without stopping running Wayland clients"));
+        return items;
+    }
+
+    if (menuName == QLatin1String("Spaces")) {
+        items << makeMenuEntry(QStringLiteral("Mission Control"),
+                               QStringLiteral("toggle-mission-control"),
+                               QStringLiteral("F3"),
+                               true,
+                               QStringLiteral("Overview all open Wayland windows and virtual Spaces"))
+              << makeMenuSeparator();
+        const int wsCount = wm->workspaceCount();
+        const int curWs = wm->currentWorkspace();
+        for (int i = 0; i < wsCount; ++i) {
+            const int wins = wm->windowCountInWorkspace(i);
+            const QString countStr = (wins == 1)
+                                         ? QStringLiteral("1 window")
+                                         : QStringLiteral("%1 windows").arg(wins);
+            const QString label = (i == curWs)
+                                      ? QStringLiteral("● Space %1 (%2)").arg(i + 1).arg(countStr)
+                                      : QStringLiteral("Space %1 (%2)").arg(i + 1).arg(countStr);
+            items << makeMenuEntry(label, QStringLiteral("switch-space:%1").arg(i));
+        }
+        items << makeMenuSeparator()
+              << makeMenuEntry(QStringLiteral("Add Space"), QStringLiteral("add-workspace"))
+              << makeMenuEntry(QStringLiteral("Manage Spaces..."), QStringLiteral("manage-spaces"));
+        return items;
+    }
+
+    if (menuName == QLatin1String("Displays")) {
+        items << makeMenuEntry(QStringLiteral("Open Display Settings..."),
+                               QStringLiteral("open-display-settings"),
+                               QString(),
+                               true,
+                               QStringLiteral("Configure interface scale and monitor layout"))
+              << makeMenuSeparator();
+        const auto* dm = m_waylandServer.displayModel();
+        const int n = dm->rowCount();
+        if (n <= 0) {
+            items << makeMenuEntry(QStringLiteral("No outputs reported"), QString(), QString(), false);
+        } else {
+            for (int r = 0; r < n; ++r) {
+                const QModelIndex idx = dm->index(r, 0);
+                const QString name = dm->data(idx, nova::compositor::DisplayModel::NameRole).toString();
+                const QString modelName = dm->data(idx, nova::compositor::DisplayModel::ModelNameRole).toString();
+                const QString res = dm->data(idx, nova::compositor::DisplayModel::ResolutionTextRole).toString();
+                const bool primary = dm->data(idx, nova::compositor::DisplayModel::PrimaryRole).toBool();
+                const bool enabled = dm->data(idx, nova::compositor::DisplayModel::EnabledRole).toBool();
+                const QString title = modelName.isEmpty() ? name : QStringLiteral("%1 (%2)").arg(name, modelName);
+                const QString status = !enabled
+                                           ? QStringLiteral("Connected, Disabled")
+                                           : (primary ? QStringLiteral("%1 · Primary").arg(res) : res);
+                const QString label = QStringLiteral("%1 — %2").arg(title, status);
+                items << makeMenuEntry(label, QStringLiteral("open-display-settings"));
+            }
+        }
+        return items;
+    }
+
+    if (menuName == QLatin1String("Window")) {
+        items << makeMenuEntry(QStringLiteral("Minimize"), QStringLiteral("window-minimize"), QString(), hasWindow)
+              << makeMenuEntry(QStringLiteral("Maximize / Restore"), QStringLiteral("window-maximize"), QStringLiteral("Ctrl+Alt+⏎"), hasWindow)
+              << makeMenuEntry(QStringLiteral("Full Screen"), QStringLiteral("window-fullscreen"), QStringLiteral("F11"), hasWindow)
+              << makeMenuSeparator()
+              << makeMenuEntry(QStringLiteral("Tile Left"), QStringLiteral("tile-left"), QStringLiteral("Ctrl+Alt+←"), hasWindow)
+              << makeMenuEntry(QStringLiteral("Tile Right"), QStringLiteral("tile-right"), QStringLiteral("Ctrl+Alt+→"), hasWindow)
+              << makeMenuSeparator()
+              << makeMenuEntry(QStringLiteral("Close"), QStringLiteral("close-active"), QStringLiteral("Ctrl+Q"), hasWindow);
+        return items;
+    }
+
+    if (menuName == QLatin1String("Help")) {
+        items << makeMenuEntry(QStringLiteral("Nova OS Help"), QStringLiteral("nova-help"))
+              << makeMenuEntry(QStringLiteral("Keyboard Shortcuts"), QStringLiteral("keyboard-shortcuts"))
+              << makeMenuSeparator()
+              << makeMenuEntry(QStringLiteral("About This Desktop"), QStringLiteral("about-desktop"));
+        return items;
+    }
+
+    return items;
+}
+
+void ShellController::triggerShellAction(const QString& actionId,
+                                         const QRect& workArea,
+                                         const QRect& fullRect) {
+    if (actionId.isEmpty()) {
+        return;
+    }
+    if (actionId == QLatin1String("open-settings")) {
+        openSettingsPage();
+    } else if (actionId == QLatin1String("open-display-settings")) {
+        openSettingsPage(QStringLiteral("displays"));
+    } else if (actionId == QLatin1String("open-wallpaper-settings")) {
+        openSettingsPage(QStringLiteral("wallpaper"));
+    } else if (actionId == QLatin1String("open-power-settings")) {
+        openSettingsPage(QStringLiteral("power"));
+    } else if (actionId == QLatin1String("open-network-settings")) {
+        openSettingsPage(QStringLiteral("network"));
+    } else if (actionId == QLatin1String("open-performance")) {
+        activateApplication(QStringLiteral("nova-performance"));
+    } else if (actionId == QLatin1String("shell-appearance")) {
+        openSettingsPage(QStringLiteral("appearance"));
+    } else if (actionId == QLatin1String("shell-prefs") || actionId == QLatin1String("shell-desktop-settings")) {
+        setShellPreferencesTab(0);
+        setShellPreferencesOpen(true);
+    } else if (actionId == QLatin1String("shell-dock-settings")) {
+        setShellPreferencesTab(1);
+        setShellPreferencesOpen(true);
+    } else if (actionId == QLatin1String("shell-menubar-settings")) {
+        setShellPreferencesTab(2);
+        setShellPreferencesOpen(true);
+    } else if (actionId == QLatin1String("shell-reload")) {
+        m_themeController.reloadFromDisk();
+        refreshSystemIndicators();
+        setStatusBanner(QStringLiteral("Nova Shell state reloaded safely"));
+    } else if (actionId == QLatin1String("open-launchpad")) {
+        toggleLaunchpad();
+    } else if (actionId == QLatin1String("toggle-mission-control") || actionId == QLatin1String("manage-spaces")) {
+        toggleMissionControl();
+    } else if (actionId.startsWith(QLatin1String("switch-space:"))) {
+        bool ok = false;
+        const int idx = actionId.mid(13).toInt(&ok);
+        if (ok) {
+            switchWorkspace(idx);
+        }
+    } else if (actionId == QLatin1String("add-workspace")) {
+        const int ws = m_waylandServer.windowModel()->addWorkspace();
+        switchWorkspace(ws);
+    } else if (actionId == QLatin1String("toggle-theme")) {
+        nova::designsystem::NovaTheme::instance()->toggleTheme();
+    } else if (actionId == QLatin1String("tile-left")) {
+        tileActiveWindow(nova::compositor::WaylandWindowModel::TileLeftHalf, workArea);
+    } else if (actionId == QLatin1String("tile-right")) {
+        tileActiveWindow(nova::compositor::WaylandWindowModel::TileRightHalf, workArea);
+    } else if (actionId == QLatin1String("window-minimize")) {
+        auto* wm = m_waylandServer.windowModel();
+        if (wm->activeWindowId() >= 0) {
+            wm->toggleMinimize(wm->activeWindowId());
+        }
+    } else if (actionId == QLatin1String("window-maximize")) {
+        auto* wm = m_waylandServer.windowModel();
+        if (wm->activeWindowId() >= 0) {
+            wm->toggleMaximize(wm->activeWindowId(), workArea);
+        }
+    } else if (actionId == QLatin1String("window-fullscreen") || actionId == QLatin1String("toggle-fullscreen")) {
+        toggleActiveFullscreen(fullRect);
+    } else if (actionId == QLatin1String("close-active")) {
+        closeActiveWindow();
+    } else if (actionId == QLatin1String("lock-screen")) {
+        setLockScreenOpen(true);
+    } else if (actionId == QLatin1String("about-nova")) {
+        openInfoSheet(QStringLiteral("about-nova"));
+    } else if (actionId == QLatin1String("about-desktop")) {
+        openInfoSheet(QStringLiteral("about-desktop"));
+    } else if (actionId == QLatin1String("keyboard-shortcuts")) {
+        openInfoSheet(QStringLiteral("shortcuts"));
+    } else if (actionId == QLatin1String("nova-help")) {
+        openInfoSheet(QStringLiteral("help"));
+    } else if (actionId == QLatin1String("logout-prompt")) {
+        openInfoSheet(QStringLiteral("session-confirm"), QStringLiteral("logout"));
+    } else if (actionId == QLatin1String("restart-prompt")) {
+        openInfoSheet(QStringLiteral("session-confirm"), QStringLiteral("restart"));
+    } else if (actionId == QLatin1String("shutdown-prompt")) {
+        openInfoSheet(QStringLiteral("session-confirm"), QStringLiteral("shutdown"));
+    } else if (actionId.startsWith(QLatin1String("dock-open:"))) {
+        activateApplication(actionId.mid(10));
+    }
 }
 
 void ShellController::triggerMenuAction(const QString& menuItem) {
@@ -328,27 +828,27 @@ void ShellController::closeActiveWindow() {
 }
 
 void ShellController::setDarkMode(bool dark) {
-    nova::designsystem::NovaTheme::instance()->setDarkMode(dark);
+    m_themeController.setDarkMode(dark);
 }
 
 void ShellController::setGlassOpacity(qreal opacity) {
-    nova::designsystem::NovaTheme::instance()->setGlassOpacity(opacity);
+    m_themeController.setGlassOpacity(opacity);
 }
 
 void ShellController::setAccentColor(const QString& hexColor) {
-    nova::designsystem::NovaTheme::instance()->setAccentColor(QColor(hexColor));
+    m_themeController.setAccentColor(hexColor);
 }
 
 void ShellController::setReducedMotion(bool reduced) {
-    nova::designsystem::NovaTheme::instance()->setReducedMotion(reduced);
+    m_themeController.setReducedMotion(reduced);
 }
 
 void ShellController::setDockMagnification(bool enabled) {
-    nova::designsystem::NovaTheme::instance()->setDockMagnification(enabled);
+    m_themeController.setDockMagnification(enabled);
 }
 
 void ShellController::setUiScale(qreal scale) {
-    nova::designsystem::NovaTheme::instance()->setUiScale(scale);
+    m_themeController.setUiScale(scale);
 }
 
 void ShellController::refreshClock() {
@@ -360,39 +860,51 @@ void ShellController::refreshClock() {
 }
 
 void ShellController::refreshSystemIndicators() {
-    QString power = QStringLiteral("AC Power");
-    QString net = QStringLiteral("Network Ready");
+    m_powerMonitor.refresh();
 
     QDBusConnection sysBus = QDBusConnection::systemBus();
-    if (sysBus.isConnected()) {
-        QDBusInterface upower(QStringLiteral("org.freedesktop.UPower"),
-                              QStringLiteral("/org/freedesktop/UPower/devices/DisplayDevice"),
-                              QStringLiteral("org.freedesktop.UPower.Device"),
-                              sysBus);
-        if (upower.isValid()) {
-            const QVariant pct = upower.property("Percentage");
-            const QVariant present = upower.property("IsPresent");
-            if (present.toBool() && pct.isValid()) {
-                power = QStringLiteral("%1%").arg(qRound(pct.toDouble()));
+    if (!sysBus.isConnected()) {
+        if (m_networkStatusText != QLatin1String("Network Ready")) {
+            m_networkStatusText = QStringLiteral("Network Ready");
+            emit systemIndicatorsChanged();
+        }
+        return;
+    }
+
+    QDBusMessage hasOwnerCall = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.DBus"),
+        QStringLiteral("/org/freedesktop/DBus"),
+        QStringLiteral("org.freedesktop.DBus"),
+        QStringLiteral("NameHasOwner"));
+    hasOwnerCall << QStringLiteral("org.freedesktop.NetworkManager");
+    auto* watcher = new QDBusPendingCallWatcher(sysBus.asyncCall(hasOwnerCall), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher* w) {
+        QDBusPendingReply<bool> reply = *w;
+        w->deleteLater();
+        if (reply.isError() || !reply.value()) {
+            return;
+        }
+        QDBusMessage stateCall = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.NetworkManager"),
+            QStringLiteral("/org/freedesktop/NetworkManager"),
+            QStringLiteral("org.freedesktop.DBus.Properties"),
+            QStringLiteral("Get"));
+        stateCall << QStringLiteral("org.freedesktop.NetworkManager") << QStringLiteral("State");
+        auto* sw = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(stateCall), this);
+        connect(sw, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher* pw) {
+            QDBusPendingReply<QVariant> sr = *pw;
+            pw->deleteLater();
+            if (sr.isError()) {
+                return;
             }
-        }
-
-        QDBusInterface nm(QStringLiteral("org.freedesktop.NetworkManager"),
-                          QStringLiteral("/org/freedesktop/NetworkManager"),
-                          QStringLiteral("org.freedesktop.NetworkManager"),
-                          sysBus);
-        if (nm.isValid()) {
-            const uint state = nm.property("State").toUInt();
-            // NM_STATE_CONNECTED_GLOBAL == 70
-            net = (state >= 60) ? QStringLiteral("Connected") : QStringLiteral("Offline");
-        }
-    }
-
-    if (m_powerStatusText != power || m_networkStatusText != net) {
-        m_powerStatusText = power;
-        m_networkStatusText = net;
-        emit systemIndicatorsChanged();
-    }
+            const uint state = sr.value().toUInt();
+            const QString net = (state >= 60) ? QStringLiteral("Connected") : QStringLiteral("Offline");
+            if (m_networkStatusText != net) {
+                m_networkStatusText = net;
+                emit systemIndicatorsChanged();
+            }
+        });
+    });
 }
 
 void ShellController::updateMenuForApp(const QString& appId, const QString& fallbackTitle) {

@@ -1,0 +1,58 @@
+/*
+ * Nova OS Cockpit / Anaconda Web UI Branding Stylesheet
+ * Target runtime path: /usr/share/cockpit/branding/nova/branding.css
+ * Matches PatternFly v6 tokens consumed by anaconda-webui.
+ */
+
+:root {
+    --nova-accent-sky: #0ea5e9;
+    --nova-accent-indigo: #6366f1;
+    --nova-accent-teal: #14b8a6;
+    --nova-surface-light: #f8fafc;
+    --nova-surface-dark: #0d1117;
+    --nova-surface-elevated-dark: #161b22;
+}
+
+:not(.pf-v6-theme-dark) .anaconda {
+    --pf-t--global--color--brand--default: var(--nova-accent-sky);
+    --pf-t--global--color--brand--hover: #0284c7;
+    --pf-t--global--color--brand--clicked: #0369a1;
+    --brand-default-light: #e0f2fe;
+    --brand-default: var(--nova-accent-sky);
+    --brand-default-dark: #0369a1;
+    --pf-t--global--background--color--primary--default: var(--nova-surface-light);
+}
+
+.pf-v6-theme-dark .anaconda {
+    --pf-t--global--color--brand--default: #38bdf8;
+    --pf-t--global--color--brand--hover: var(--nova-accent-sky);
+    --pf-t--global--color--brand--clicked: var(--nova-accent-indigo);
+    --brand-default-light: #0c4a6e;
+    --brand-default: #38bdf8;
+    --brand-default-dark: #7dd3fc;
+    --pf-t--global--background--color--primary--default: var(--nova-surface-dark);
+    --pf-t--global--background--color--secondary--default: var(--nova-surface-elevated-dark);
+}
+
+.anaconda .logo {
+    background-image: url("logo.svg");
+    background-repeat: no-repeat;
+    background-size: contain;
+    background-position: center;
+}
+
+#badge {
+    width: 64px;
+    height: 64px;
+    background-image: url("logo.svg");
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+}
+
+#brand::before {
+    content: "Nova OS";
+    font-family: "Plus Jakarta Sans", "Inter", sans-serif;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}

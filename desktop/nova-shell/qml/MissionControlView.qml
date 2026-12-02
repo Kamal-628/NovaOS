@@ -16,10 +16,12 @@ Item {
     scale: open ? 1.0 : 1.03
 
     Behavior on opacity {
-        NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
+        enabled: !NovaTheme.reducedMotion
+        NumberAnimation { duration: NovaTheme.animationNormal; easing.type: Easing.OutCubic }
     }
     Behavior on scale {
-        NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
+        enabled: !NovaTheme.reducedMotion
+        NumberAnimation { duration: NovaTheme.animationNormal; easing.type: Easing.OutCubic }
     }
 
     Keys.onEscapePressed: root.closeRequested()
@@ -83,7 +85,8 @@ Item {
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                text: root.windowModel.windowCountInWorkspace(index) + " windows"
+                                readonly property int winCount: root.windowModel.windowCountInWorkspace(index)
+                                text: winCount === 1 ? "1 window" : (winCount + " windows")
                                 font.pixelSize: 10
                                 color: isCurrent ? "#E2E8F0" : NovaTheme.textMuted
                             }

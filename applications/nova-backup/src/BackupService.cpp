@@ -189,7 +189,7 @@ QString BackupDbusAdaptor::StartBackup(const QString& destDir,
     }
     QString errName;
     QString errMsg;
-    const QString res = m_service->runBackupOp(destDir, sources, mode, passphrase, errName, errMsg);
+    const QString res = m_service->runBackupOp(destDir, sources, mode, passphrase, errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -209,7 +209,7 @@ QString BackupDbusAdaptor::VerifyBackup(const QString& destDir,
     }
     QString errName;
     QString errMsg;
-    const QString res = m_service->verifyBackupOp(destDir, backupId, passphrase, errName, errMsg);
+    const QString res = m_service->verifyBackupOp(destDir, backupId, passphrase, errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -228,7 +228,7 @@ QString BackupDbusAdaptor::ListFilesJson(const QString& destDir,
     }
     QString errName;
     QString errMsg;
-    const QString res = m_service->listFilesOp(destDir, backupId, passphrase, errName, errMsg);
+    const QString res = m_service->listFilesOp(destDir, backupId, passphrase, errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -250,7 +250,7 @@ QString BackupDbusAdaptor::PreviewRestore(const QString& destDir,
     QString errName;
     QString errMsg;
     const QString res = m_service->previewRestoreOp(
-        destDir, backupId, filterRel, targetDir, passphrase, errName, errMsg);
+        destDir, backupId, filterRel, targetDir, passphrase, errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -273,7 +273,7 @@ QString BackupDbusAdaptor::ExecuteRestore(const QString& destDir,
     QString errName;
     QString errMsg;
     const QString res = m_service->executeRestoreOp(
-        destDir, backupId, filterRel, targetDir, passphrase, confirmOverwrite, errName, errMsg);
+        destDir, backupId, filterRel, targetDir, passphrase, confirmOverwrite, errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -292,7 +292,7 @@ QString BackupDbusAdaptor::PruneBackups(const QString& destDir,
     }
     QString errName;
     QString errMsg;
-    const QString res = m_service->pruneBackupsOp(destDir, keepCount, passphrase, errName, errMsg);
+    const QString res = m_service->pruneBackupsOp(destDir, keepCount, passphrase, errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -317,7 +317,7 @@ QString BackupDbusAdaptor::SaveScheduleConfig(const QString& frequency,
     QString errName;
     QString errMsg;
     const QString res = m_service->saveScheduleOp(
-        frequency, customHours, keepCount, autoDetect, destDir, sources, paused, errName, errMsg);
+        frequency, customHours, keepCount, autoDetect, destDir, sources, paused, errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -501,12 +501,13 @@ QByteArray BackupService::queryWorkerJson(const QByteArray& jsonLine, bool& time
 bool BackupService::checkPrivilegedPathPolkit(const QString& path,
                                               const QString& actionId,
                                               QString& errName,
-                                              QString& errMsg) {
+                                              QString& errMsg,
+                                              const QString& callerBusName) {
     if (!requiresPolkitForPath(path)) {
         return true;
     }
     m_polkit.refreshStatus();
-    const auto auth = m_polkit.checkAction(actionId, false);
+    const auto auth = m_polkit.checkAction(actionId, false, callerBusName);
     if (auth == nova::appkit::PolkitHelper::AuthResult::Denied) {
         recordAuditEvent(QStringLiteral("Polkit denied privileged backup path: %1").arg(path));
         errName = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
@@ -594,7 +595,8 @@ QString BackupService::runBackupOp(const QString& destDir,
                                    const QString& mode,
                                    const QString& passphrase,
                                    QString& errorNameOut,
-                                   QString& errorMsgOut) {
+                                   QString& errorMsgOut,
+                                   const QString& callerBusName) {
     if (!isValidAbsSafePath(destDir) || passphrase.size() > 4096) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.InvalidArgument");
         errorMsgOut = QStringLiteral("Invalid or forbidden backup destination path or passphrase.");
@@ -612,7 +614,7 @@ QString BackupService::runBackupOp(const QString& destDir,
             return {};
         }
     }
-    if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut)) {
+    if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut, callerBusName)) {
         return {};
     }
 
@@ -668,13 +670,14 @@ QString BackupService::verifyBackupOp(const QString& destDir,
                                       const QString& backupId,
                                       const QString& passphrase,
                                       QString& errorNameOut,
-                                      QString& errorMsgOut) {
+                                      QString& errorMsgOut,
+                                      const QString& callerBusName) {
     if (!isValidAbsSafePath(destDir) || !isValidBackupId(backupId) || passphrase.size() > 4096) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.InvalidArgument");
         errorMsgOut = QStringLiteral("Invalid destination path or backup ID.");
         return {};
     }
-    if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut)) {
+    if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut, callerBusName)) {
         return {};
     }
     QJsonObject req;
@@ -704,13 +707,14 @@ QString BackupService::listFilesOp(const QString& destDir,
                                    const QString& backupId,
                                    const QString& passphrase,
                                    QString& errorNameOut,
-                                   QString& errorMsgOut) {
+                                   QString& errorMsgOut,
+                                   const QString& callerBusName) {
     if (!isValidAbsSafePath(destDir) || !isValidBackupId(backupId) || passphrase.size() > 4096) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.InvalidArgument");
         errorMsgOut = QStringLiteral("Invalid destination path or backup ID.");
         return {};
     }
-    if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut)) {
+    if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut, callerBusName)) {
         return {};
     }
     QJsonObject req;
@@ -739,7 +743,8 @@ QString BackupService::previewRestoreOp(const QString& destDir,
                                         const QString& targetDir,
                                         const QString& passphrase,
                                         QString& errorNameOut,
-                                        QString& errorMsgOut) {
+                                        QString& errorMsgOut,
+                                        const QString& callerBusName) {
     if (!isValidAbsSafePath(destDir) || !isValidBackupId(backupId) ||
         filterRel.size() > 2048 || hasControlOrTraversal(filterRel) || passphrase.size() > 4096) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.InvalidArgument");
@@ -751,7 +756,7 @@ QString BackupService::previewRestoreOp(const QString& destDir,
         errorMsgOut = QStringLiteral("Unsafe target restore directory.");
         return {};
     }
-    if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut)) {
+    if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut, callerBusName)) {
         return {};
     }
 
@@ -784,7 +789,8 @@ QString BackupService::executeRestoreOp(const QString& destDir,
                                         const QString& passphrase,
                                         bool confirmOverwrite,
                                         QString& errorNameOut,
-                                        QString& errorMsgOut) {
+                                        QString& errorMsgOut,
+                                        const QString& callerBusName) {
     if (!isValidAbsSafePath(destDir) || !isValidBackupId(backupId) ||
         filterRel.size() > 2048 || hasControlOrTraversal(filterRel) || passphrase.size() > 4096) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.InvalidArgument");
@@ -796,11 +802,11 @@ QString BackupService::executeRestoreOp(const QString& destDir,
         errorMsgOut = QStringLiteral("Unsafe restore target directory.");
         return {};
     }
-    if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut)) {
+    if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut, callerBusName)) {
         return {};
     }
     if (!targetDir.isEmpty() &&
-        !checkPrivilegedPathPolkit(targetDir, kPolkitRestoreSystem, errorNameOut, errorMsgOut)) {
+        !checkPrivilegedPathPolkit(targetDir, kPolkitRestoreSystem, errorNameOut, errorMsgOut, callerBusName)) {
         return {};
     }
 
@@ -842,13 +848,14 @@ QString BackupService::pruneBackupsOp(const QString& destDir,
                                       int keepCount,
                                       const QString& passphrase,
                                       QString& errorNameOut,
-                                      QString& errorMsgOut) {
+                                      QString& errorMsgOut,
+                                      const QString& callerBusName) {
     if (!isValidAbsSafePath(destDir) || keepCount < 0 || keepCount > 100 || passphrase.size() > 4096) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.InvalidArgument");
         errorMsgOut = QStringLiteral("Invalid destination path or retention count.");
         return {};
     }
-    if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut)) {
+    if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut, callerBusName)) {
         return {};
     }
     QJsonObject req;
@@ -880,7 +887,8 @@ QString BackupService::saveScheduleOp(const QString& frequency,
                                       const QStringList& sources,
                                       bool paused,
                                       QString& errorNameOut,
-                                      QString& errorMsgOut) {
+                                      QString& errorMsgOut,
+                                      const QString& callerBusName) {
     const QString freq = frequency.trimmed();
     if (freq != QLatin1String("Manual") && freq != QLatin1String("Daily") &&
         freq != QLatin1String("Weekly") && freq != QLatin1String("Custom")) {
@@ -909,7 +917,7 @@ QString BackupService::saveScheduleOp(const QString& frequency,
     // Require Polkit authorization for automated non-Manual schedule policy changes when Polkit is tested.
     if (freq != QLatin1String("Manual")) {
         m_polkit.refreshStatus();
-        const auto auth = m_polkit.checkAction(kPolkitSchedule, false);
+        const auto auth = m_polkit.checkAction(kPolkitSchedule, false, callerBusName);
         if (auth == nova::appkit::PolkitHelper::AuthResult::Denied) {
             recordAuditEvent(QStringLiteral("Polkit denied schedule policy update (%1)").arg(freq));
             errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");

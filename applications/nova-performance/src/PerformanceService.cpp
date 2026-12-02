@@ -87,7 +87,7 @@ QString PerformanceDbusAdaptor::SetProfile(const QString& profileName, const QDB
     }
     QString errName;
     QString errMsg;
-    const QString status = m_service->applyProfile(profileName, errName, errMsg);
+    const QString status = m_service->applyProfile(profileName, errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -271,7 +271,10 @@ QStringList PerformanceService::listProfiles() const {
     };
 }
 
-QString PerformanceService::applyProfile(const QString& profileName, QString& errorNameOut, QString& errorMsgOut) {
+QString PerformanceService::applyProfile(const QString& profileName,
+                                         QString& errorNameOut,
+                                         QString& errorMsgOut,
+                                         const QString& callerBusName) {
     const QString canonical = normalizeProfile(profileName);
     if (canonical.isEmpty()) {
         errorNameOut = QStringLiteral("org.novaos.Performance.InvalidProfile");
@@ -284,9 +287,15 @@ QString PerformanceService::applyProfile(const QString& profileName, QString& er
         return {};
     }
 
-    if (m_polkit.checkAction(kPolkitActionSetProfile) == nova::appkit::PolkitHelper::AuthResult::Denied) {
+    const auto auth = m_polkit.checkAction(kPolkitActionSetProfile, true, callerBusName);
+    if (auth == nova::appkit::PolkitHelper::AuthResult::Denied) {
         errorNameOut = QStringLiteral("org.novaos.Performance.Unauthorized");
         errorMsgOut = QStringLiteral("Authorization denied by Polkit policy (%1)").arg(kPolkitActionSetProfile);
+        return {};
+    }
+    if (auth == nova::appkit::PolkitHelper::AuthResult::ServiceUnavailable) {
+        errorNameOut = QStringLiteral("org.novaos.Performance.PolkitUnavailable");
+        errorMsgOut = QStringLiteral("Polkit authority unavailable: %1").arg(m_polkit.statusSummary());
         return {};
     }
 

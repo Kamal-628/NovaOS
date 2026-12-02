@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import Nova.DesignSystem
 
 Rectangle {
@@ -8,16 +9,28 @@ Rectangle {
     property bool emphasized: false
     property bool active: false
     property string iconSource: ""
+    property string toolTipText: ""
 
     signal triggered()
 
     implicitWidth: itemRow.implicitWidth + NovaTheme.scaled(16)
     implicitHeight: NovaTheme.menuBarHeight - 6
     radius: 6
-    color: (active || mouseArea.containsMouse) ? NovaTheme.glassHighlight : "transparent"
+    color: (active || mouseArea.containsMouse || activeFocus) ? NovaTheme.glassHighlight : "transparent"
+    border.width: activeFocus ? 1 : 0
+    border.color: activeFocus ? NovaTheme.accentColor : "transparent"
+    activeFocusOnTab: true
 
     Accessible.role: Accessible.MenuItem
     Accessible.name: root.text
+
+    Keys.onReturnPressed: root.triggered()
+    Keys.onEnterPressed: root.triggered()
+    Keys.onSpacePressed: root.triggered()
+
+    ToolTip.visible: mouseArea.containsMouse && root.toolTipText.length > 0
+    ToolTip.delay: 450
+    ToolTip.text: root.toolTipText
 
     Behavior on color {
         enabled: !NovaTheme.reducedMotion

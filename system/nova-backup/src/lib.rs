@@ -35,6 +35,8 @@ pub fn is_safe_restore_destination(path: &str) -> bool {
             | "/proc"
             | "/sys"
             | "/dev"
+            | "/run"
+            | "/var/lib"
             | "/bin"
             | "/sbin"
             | "/lib"
@@ -43,7 +45,16 @@ pub fn is_safe_restore_destination(path: &str) -> bool {
         return false;
     }
     const FORBIDDEN_PREFIXES: &[&str] = &[
-        "/boot/", "/usr/", "/etc/", "/proc/", "/sys/", "/dev/", "/bin/", "/sbin/", "/lib/",
+        "/boot/",
+        "/usr/",
+        "/etc/",
+        "/proc/",
+        "/sys/",
+        "/dev/",
+        "/var/lib/",
+        "/bin/",
+        "/sbin/",
+        "/lib/",
         "/lib64/",
     ];
     !FORBIDDEN_PREFIXES.iter().any(|p| norm.starts_with(p))
@@ -1149,6 +1160,69 @@ mod tests {
             "Replacing intermediate restore directory with symlink must fail"
         );
         assert!(!outside_dir.join("deep/f2.txt").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn encrypted_incremental_reuses_unchanged_blobs_and_verifies_and_restores() {
+        let root = temp_workspace("enc_inc_reuse");
+        let src = root.join("src");
+        let dest = root.join("dest");
+        let out_inc = root.join("out_inc");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+
+        fs::write(src.join("unchanged.txt"), b"static encrypted payload").unwrap();
+        fs::write(src.join("changing.txt"), b"version 1").unwrap();
+
+        let pass = "EncIncPass#2026";
+        let full = engine::run_backup(
+            &[src.to_string_lossy().to_string()],
+            &dest,
+            engine::BackupMode::Full,
+            Some(pass),
+            None,
+        )
+        .unwrap();
+        assert!(full.meta.encrypted);
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(src.join("changing.txt"), b"version 2 updated").unwrap();
+
+        let inc = engine::run_backup(
+            &[src.to_string_lossy().to_string()],
+            &dest,
+            engine::BackupMode::Incremental,
+            Some(pass),
+            None,
+        )
+        .unwrap();
+        assert_eq!(inc.reused_files, 1);
+        assert_eq!(inc.copied_files, 1);
+        assert_eq!(inc.meta.parent_id, full.meta.id);
+
+        let verify = engine::verify_backup(&dest, &inc.meta.id, Some(pass));
+        assert!(verify.valid, "Incremental verification failed: {}", verify.detail);
+
+        let restored = restore::execute_restore(
+            &dest,
+            &inc.meta.id,
+            None,
+            Some(out_inc.to_str().unwrap()),
+            Some(pass),
+            true,
+        )
+        .unwrap();
+        assert_eq!(restored.restored_files, 2);
+        assert_eq!(
+            fs::read(out_inc.join("src/unchanged.txt")).unwrap(),
+            b"static encrypted payload"
+        );
+        assert_eq!(
+            fs::read(out_inc.join("src/changing.txt")).unwrap(),
+            b"version 2 updated"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

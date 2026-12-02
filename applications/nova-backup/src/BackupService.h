@@ -98,24 +98,28 @@ public:
                         const QString& mode,
                         const QString& passphrase,
                         QString& errorNameOut,
-                        QString& errorMsgOut);
+                        QString& errorMsgOut,
+                        const QString& callerBusName = QString());
     QString verifyBackupOp(const QString& destDir,
                            const QString& backupId,
                            const QString& passphrase,
                            QString& errorNameOut,
-                           QString& errorMsgOut);
+                           QString& errorMsgOut,
+                           const QString& callerBusName = QString());
     QString listFilesOp(const QString& destDir,
                         const QString& backupId,
                         const QString& passphrase,
                         QString& errorNameOut,
-                        QString& errorMsgOut);
+                        QString& errorMsgOut,
+                        const QString& callerBusName = QString());
     QString previewRestoreOp(const QString& destDir,
                              const QString& backupId,
                              const QString& filterRel,
                              const QString& targetDir,
                              const QString& passphrase,
                              QString& errorNameOut,
-                             QString& errorMsgOut);
+                             QString& errorMsgOut,
+                             const QString& callerBusName = QString());
     QString executeRestoreOp(const QString& destDir,
                              const QString& backupId,
                              const QString& filterRel,
@@ -123,12 +127,14 @@ public:
                              const QString& passphrase,
                              bool confirmOverwrite,
                              QString& errorNameOut,
-                             QString& errorMsgOut);
+                             QString& errorMsgOut,
+                             const QString& callerBusName = QString());
     QString pruneBackupsOp(const QString& destDir,
                            int keepCount,
                            const QString& passphrase,
                            QString& errorNameOut,
-                           QString& errorMsgOut);
+                           QString& errorMsgOut,
+                           const QString& callerBusName = QString());
     QString saveScheduleOp(const QString& frequency,
                            int customHours,
                            int keepCount,
@@ -137,7 +143,8 @@ public:
                            const QStringList& sources,
                            bool paused,
                            QString& errorNameOut,
-                           QString& errorMsgOut);
+                           QString& errorMsgOut,
+                           const QString& callerBusName = QString());
     QString keyringActionOp(const QString& action,
                             const QString& profileId,
                             const QString& passphrase,
@@ -155,7 +162,8 @@ private:
     bool checkPrivilegedPathPolkit(const QString& path,
                                    const QString& actionId,
                                    QString& errName,
-                                   QString& errMsg);
+                                   QString& errMsg,
+                                   const QString& callerBusName = QString());
     void recordAuditEvent(const QString& event);
     void enrichDashboard(QString& json);
 

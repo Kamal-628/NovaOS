@@ -3,7 +3,7 @@
 #include "nova/designsystem/NovaTheme.h"
 
 TEST(NovaThemeGTest, AccentColorRejectsInvalidColor) {
-    nova::designsystem::NovaTheme theme;
+    nova::designsystem::NovaTheme theme(nullptr);
     const QColor initial = theme.accentColor();
     theme.setAccentColor(QColor());
     EXPECT_EQ(theme.accentColor(), initial);

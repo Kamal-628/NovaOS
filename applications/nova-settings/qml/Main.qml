@@ -13,11 +13,38 @@ NovaAppWindow {
     frameTitle: "System Settings"
     frameSubtitle: sidebarPages[currentTab].title
 
-    property int currentTab: 0
+    property int currentTab: (typeof settingsNavigator !== "undefined" && settingsNavigator)
+                             ? settingsNavigator.requestedTab : 0
     property string navFilter: ""
     property string selectedFlatpakPerms: ""
     property var pendingConfirmAction: null
+    property string appearanceSavedFeedback: ""
     readonly property bool compactLayout: width < 760
+
+    Connections {
+        target: (typeof settingsNavigator !== "undefined") ? settingsNavigator : null
+        function onRequestedTabChanged() {
+            if (settingsNavigator) {
+                root.currentTab = settingsNavigator.requestedTab
+                root.raise()
+                root.requestActivate()
+            }
+        }
+    }
+
+    Timer {
+        id: savedFeedbackTimer
+        interval: 1800
+        onTriggered: root.appearanceSavedFeedback = ""
+    }
+
+    Connections {
+        target: novaThemeController
+        function onPreferencesSaved(summary) {
+            root.appearanceSavedFeedback = summary
+            savedFeedbackTimer.restart()
+        }
+    }
 
     function askConfirm(headingText, bodyText, actionLabel, callbackFn) {
         pendingConfirmAction = callbackFn
@@ -25,21 +52,22 @@ NovaAppWindow {
     }
 
     readonly property var sidebarPages: [
-        { title: "Appearance", glyph: "◐" },
-        { title: "Displays", glyph: "▭" },
-        { title: "Network & Wi-Fi", glyph: "◈" },
-        { title: "Bluetooth", glyph: "ᛒ" },
-        { title: "Sound", glyph: "♫" },
-        { title: "Keyboard & Shortcuts", glyph: "⌨" },
-        { title: "Mouse & Touchpad", glyph: "☉" },
-        { title: "Notifications", glyph: "◬" },
-        { title: "Power & Battery", glyph: "⚡" },
-        { title: "Privacy & Permissions", glyph: "⊘" },
-        { title: "Security & Firewall", glyph: "⛨" },
-        { title: "Users & Accounts", glyph: "☺" },
-        { title: "Storage", glyph: "▤" },
-        { title: "System Information", glyph: "✦" },
-        { title: "Updates & Recovery", glyph: "↻" }
+        { title: "Appearance", glyph: "◐", keywords: "theme accent glass dark light" },
+        { title: "Displays", glyph: "▭", keywords: "monitor resolution scale edid hdmi" },
+        { title: "Network & Wi-Fi", glyph: "◈", keywords: "wifi internet" },
+        { title: "Bluetooth", glyph: "ᛒ", keywords: "devices audio" },
+        { title: "Sound", glyph: "♫", keywords: "audio volume" },
+        { title: "Keyboard & Shortcuts", glyph: "⌨", keywords: "input keys" },
+        { title: "Mouse & Touchpad", glyph: "☉", keywords: "pointer scroll" },
+        { title: "Notifications", glyph: "◬", keywords: "alerts dnd" },
+        { title: "Power & Battery", glyph: "⚡", keywords: "charging profile energy" },
+        { title: "Privacy & Permissions", glyph: "⊘", keywords: "portal flatpak" },
+        { title: "Security & Firewall", glyph: "⛨", keywords: "selinux encryption" },
+        { title: "Users & Accounts", glyph: "☺", keywords: "user profile" },
+        { title: "Storage", glyph: "▤", keywords: "disks btrfs" },
+        { title: "System Information", glyph: "✦", keywords: "about hardware os" },
+        { title: "Updates & Recovery", glyph: "↻", keywords: "dnf5 snapshot" },
+        { title: "Wallpaper", glyph: "◫", keywords: "background desktop image slideshow gradient color" }
     ]
 
     ColumnLayout {
@@ -110,6 +138,7 @@ NovaAppWindow {
 
                             readonly property bool matchesFilter: root.navFilter.length === 0
                                 || modelData.title.toLowerCase().indexOf(root.navFilter.toLowerCase()) >= 0
+                                || (modelData.keywords || "").toLowerCase().indexOf(root.navFilter.toLowerCase()) >= 0
 
                             visible: matchesFilter
                             width: ListView.view.width
@@ -175,6 +204,18 @@ NovaAppWindow {
 
                         RowLayout {
                             Layout.fillWidth: true
+                            visible: root.appearanceSavedFeedback.length > 0
+                            Text {
+                                Layout.fillWidth: true
+                                text: "✓ " + root.appearanceSavedFeedback
+                                font.pixelSize: NovaTheme.scaled(11)
+                                color: NovaTheme.accentColor
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
                             Text {
                                 Layout.fillWidth: true
                                 text: "Appearance"
@@ -182,13 +223,20 @@ NovaAppWindow {
                                 color: NovaTheme.textPrimary
                             }
                             NovaSegmentedControl {
+                                id: appearanceModeControl
+                                objectName: "appearanceModeControl"
                                 model: ["Dark", "Light"]
                                 currentIndex: NovaTheme.darkMode ? 0 : 1
                                 onActivated: function(idx) {
                                     const dark = (idx === 0)
-                                    NovaTheme.darkMode = dark
-                                    novaPreferences.setValue("appearance/darkMode", dark)
+                                    novaThemeController.setDarkMode(dark)
                                     systemInfo.syncDarkModeToShell(dark)
+                                }
+                                Connections {
+                                    target: NovaTheme
+                                    function onThemeChanged() {
+                                        appearanceModeControl.currentIndex = NovaTheme.darkMode ? 0 : 1
+                                    }
                                 }
                             }
                         }
@@ -207,7 +255,8 @@ NovaAppWindow {
                                     model: ["#0EA5E9", "#6366F1", "#A855F7", "#10B981", "#F59E0B", "#EF4444"]
                                     delegate: Rectangle {
                                         required property string modelData
-                                        property bool selected: NovaTheme.accentColor.toString().toLowerCase() === modelData.toLowerCase()
+                                        readonly property bool selected: NovaTheme.accentColor.toString().toLowerCase() === modelData.toLowerCase()
+                                        objectName: "accentSwatch_" + modelData.toUpperCase()
                                         width: 22; height: 22; radius: 11
                                         color: modelData
                                         border.width: selected ? 2.5 : 1
@@ -216,7 +265,7 @@ NovaAppWindow {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
-                                                NovaTheme.accentColor = modelData
+                                                novaThemeController.setAccentColor(modelData)
                                                 systemInfo.syncAccentColorToShell(modelData)
                                             }
                                         }
@@ -230,13 +279,20 @@ NovaAppWindow {
                             spacing: 12
                             Text { text: "Glass Opacity"; font.pixelSize: 13; color: NovaTheme.textPrimary }
                             NovaSlider {
+                                id: glassOpacitySlider
+                                objectName: "glassOpacitySlider"
                                 Layout.fillWidth: true
                                 from: 0.35; to: 0.96
                                 value: NovaTheme.glassOpacity
                                 onValueEdited: function(v) {
-                                    NovaTheme.glassOpacity = v
-                                    novaPreferences.setValue("appearance/glassOpacity", v)
+                                    novaThemeController.setGlassOpacity(v)
                                     systemInfo.syncGlassOpacityToShell(v)
+                                }
+                                Connections {
+                                    target: NovaTheme
+                                    function onThemeChanged() {
+                                        glassOpacitySlider.value = NovaTheme.glassOpacity
+                                    }
                                 }
                             }
                             Text {
@@ -253,10 +309,18 @@ NovaAppWindow {
                             Layout.fillWidth: true
                             Text { Layout.fillWidth: true; text: "Dock Magnification"; font.pixelSize: 13; color: NovaTheme.textPrimary }
                             NovaSwitch {
+                                id: dockMagnificationSwitch
+                                objectName: "dockMagnificationSwitch"
                                 checked: NovaTheme.dockMagnification
                                 onToggled: function(val) {
-                                    NovaTheme.dockMagnification = val
+                                    novaThemeController.setDockMagnification(val)
                                     systemInfo.syncDockMagnificationToShell(val)
+                                }
+                                Connections {
+                                    target: NovaTheme
+                                    function onThemeChanged() {
+                                        dockMagnificationSwitch.checked = NovaTheme.dockMagnification
+                                    }
                                 }
                             }
                         }
@@ -265,12 +329,33 @@ NovaAppWindow {
                             Layout.fillWidth: true
                             Text { Layout.fillWidth: true; text: "Reduced Motion & Shadow Effects"; font.pixelSize: 13; color: NovaTheme.textPrimary }
                             NovaSwitch {
+                                id: reducedMotionSwitch
+                                objectName: "reducedMotionSwitch"
                                 checked: NovaTheme.reducedMotion
                                 onToggled: function(val) {
-                                    NovaTheme.reducedMotion = val
-                                    novaPreferences.setValue("appearance/reducedMotion", val)
+                                    novaThemeController.setReducedMotion(val)
                                     systemInfo.syncReducedMotionToShell(val)
                                 }
+                                Connections {
+                                    target: NovaTheme
+                                    function onThemeChanged() {
+                                        reducedMotionSwitch.checked = NovaTheme.reducedMotion
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Desktop Wallpaper"
+                                font.pixelSize: 13
+                                color: NovaTheme.textPrimary
+                            }
+                            NovaButton {
+                                text: "Customize Wallpaper..."
+                                onClicked: root.currentTab = 15
                             }
                         }
                     }
@@ -279,20 +364,29 @@ NovaAppWindow {
                     NovaCard {
                         visible: root.currentTab === 1
                         Layout.fillWidth: true
-                        heading: "Displays & Scaling (" + systemInfo.displayModel.count + " detected)"
+                        heading: "Displays & Scaling (" + systemInfo.displayModel.activeCount + " active · "
+                                 + systemInfo.displayModel.count + " detected)"
 
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 12
                             Text { text: "Interface Scale"; font.pixelSize: 13; color: NovaTheme.textPrimary }
                             NovaSlider {
+                                id: uiScaleSlider
+                                objectName: "uiScaleSlider"
                                 Layout.fillWidth: true
                                 from: 0.85; to: 1.40
                                 value: NovaTheme.uiScale
                                 onValueEdited: function(v) {
                                     const snapped = Math.round(v * 20) / 20
-                                    NovaTheme.uiScale = snapped
+                                    novaThemeController.setUiScale(snapped)
                                     systemInfo.syncUiScaleToShell(snapped)
+                                }
+                                Connections {
+                                    target: NovaTheme
+                                    function onThemeChanged() {
+                                        uiScaleSlider.value = NovaTheme.uiScale
+                                    }
                                 }
                             }
                             Text {
@@ -303,39 +397,181 @@ NovaAppWindow {
                                 font.pixelSize: 12
                                 color: NovaTheme.textSecondary
                             }
+                            NovaButton {
+                                text: "Detect"
+                                implicitHeight: 28
+                                onClicked: systemInfo.displayModel.refresh()
+                            }
+                        }
+
+                        // Safe confirmation countdown banner (when backend applies layout/mode changes)
+                        NovaGlassSurface {
+                            visible: systemInfo.displayModel.pendingConfirmation
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 54
+                            elevated: true
+                            cornerRadius: NovaTheme.cornerRadiusSmall
+                            border.width: 1
+                            border.color: NovaTheme.accentColor
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 10
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: systemInfo.displayModel.lastStatusMessage + " (auto-revert in "
+                                          + systemInfo.displayModel.confirmationSecondsLeft + "s)"
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                    color: NovaTheme.textPrimary
+                                    elide: Text.ElideRight
+                                }
+                                NovaButton {
+                                    text: "Keep Changes"
+                                    primary: true
+                                    implicitHeight: 28
+                                    onClicked: systemInfo.displayModel.confirmPendingChange()
+                                }
+                                NovaButton {
+                                    text: "Revert"
+                                    implicitHeight: 28
+                                    onClicked: systemInfo.displayModel.revertPendingChange()
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: systemInfo.displayModel.lastError.length > 0
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: systemInfo.displayModel.lastError
+                            font.pixelSize: 12
+                            color: NovaTheme.dangerColor
                         }
 
                         Repeater {
                             model: systemInfo.displayModel
                             delegate: NovaGlassSurface {
                                 required property string displayName
+                                required property string modelName
+                                required property string manufacturer
+                                required property string connectorType
+                                required property bool connected
+                                required property bool enabled
                                 required property string resolutionText
+                                required property real scaleFactor
                                 required property real refreshRateHz
+                                required property int orientation
+                                required property string positionText
+                                required property var availableModes
                                 required property bool primary
+                                required property string dataSource
+
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 52
+                                Layout.preferredHeight: displayCol.implicitHeight + 22
                                 cornerRadius: NovaTheme.cornerRadiusSmall
-                                Column {
-                                    anchors.verticalCenter: parent.verticalCenter
+
+                                ColumnLayout {
+                                    id: displayCol
                                     anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
                                     anchors.margins: 12
-                                    Text {
-                                        text: displayName + (primary ? " (Primary)" : "")
-                                        font.pixelSize: 13; font.weight: Font.DemiBold; color: NovaTheme.textPrimary
+                                    spacing: 6
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: (modelName.length > 0 ? (modelName + " — ") : "")
+                                                  + displayName + (primary ? " (Primary)" : "")
+                                            font.pixelSize: 13
+                                            font.weight: Font.DemiBold
+                                            color: NovaTheme.textPrimary
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            text: !connected ? "Disconnected"
+                                                : (enabled ? "Active" : "Connected · Disabled")
+                                            font.pixelSize: 11
+                                            font.weight: Font.Medium
+                                            color: enabled ? NovaTheme.accentColor : NovaTheme.textMuted
+                                        }
                                     }
-                                    Text {
-                                        text: resolutionText + " · " + Math.round(refreshRateHz) + " Hz"
-                                        font.pixelSize: 11; color: NovaTheme.textMuted
+
+                                    GridLayout {
+                                        Layout.fillWidth: true
+                                        columns: 2
+                                        columnSpacing: 16
+                                        rowSpacing: 3
+
+                                        Text { text: "Connector & Type"; font.pixelSize: 11; color: NovaTheme.textMuted }
+                                        Text { text: displayName + " (" + connectorType + ")"; font.pixelSize: 11; color: NovaTheme.textSecondary }
+
+                                        Text { text: "Mode & Refresh"; font.pixelSize: 11; color: NovaTheme.textMuted }
+                                        Text { text: resolutionText + " · " + Math.round(refreshRateHz) + " Hz"; font.pixelSize: 11; color: NovaTheme.textPrimary }
+
+                                        Text { text: "Layout & Rotation"; font.pixelSize: 11; color: NovaTheme.textMuted }
+                                        Text { text: "Pos " + positionText + " · " + orientation + "°"; font.pixelSize: 11; color: NovaTheme.textSecondary }
+
+                                        Text { text: "Available Modes"; font.pixelSize: 11; color: NovaTheme.textMuted }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: availableModes.length > 0 ? availableModes.slice(0, 6).join(", ") : "Reported by compositor"
+                                            font.pixelSize: 11
+                                            color: NovaTheme.textSecondary
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Text { text: "Source"; font.pixelSize: 11; color: NovaTheme.textMuted }
+                                        Text { text: dataSource; font.pixelSize: 11; color: NovaTheme.textMuted }
+                                    }
+
+                                    // Interactive controls shown ONLY when compositor output backend supports mutation
+                                    Flow {
+                                        visible: systemInfo.displayModel.canApplyConfiguration
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        NovaButton {
+                                            visible: enabled && !primary
+                                            text: "Set Primary"
+                                            implicitHeight: 26
+                                            onClicked: systemInfo.displayModel.requestSetPrimary(displayName)
+                                        }
+                                        NovaButton {
+                                            visible: connected
+                                            text: enabled ? "Disable Output" : "Enable Output"
+                                            implicitHeight: 26
+                                            onClicked: systemInfo.displayModel.requestSetEnabled(displayName, !enabled)
+                                        }
+                                        NovaButton {
+                                            visible: enabled
+                                            text: "Rotate +90°"
+                                            implicitHeight: 26
+                                            onClicked: systemInfo.displayModel.requestOrientationChange(displayName, (orientation + 90) % 360)
+                                        }
+                                        NovaButton {
+                                            visible: enabled && systemInfo.displayModel.count > 1 && !primary
+                                            text: "Place Right"
+                                            implicitHeight: 26
+                                            onClicked: systemInfo.displayModel.requestArrangement(
+                                                           displayName, "right-of",
+                                                           systemInfo.displayModel.primaryOutputName)
+                                        }
                                     }
                                 }
                             }
                         }
 
                         Text {
+                            visible: !systemInfo.displayModel.canApplyConfiguration
                             Layout.fillWidth: true
                             wrapMode: Text.WordWrap
-                            text: "Note: Hardware DRM/KMS monitor layout rearrangement requires a KWin OutputManagement session."
-                            font.pixelSize: 11; color: NovaTheme.textMuted
+                            text: systemInfo.displayModel.applyCapabilityReason
+                            font.pixelSize: 11
+                            color: NovaTheme.textMuted
                         }
                     }
 
@@ -730,6 +966,13 @@ NovaAppWindow {
                             text: "Note: Offline transaction staging and Btrfs BLS snapshot rollback are handled by nova-updated (Phase 5/7)."
                             font.pixelSize: 11; color: NovaTheme.textMuted
                         }
+                    }
+
+                    // 15. Wallpaper & Desktop Background
+                    WallpaperSettingsPage {
+                        visible: root.currentTab === 15
+                        Layout.fillWidth: true
+                        compactLayout: root.compactLayout
                     }
                 }
             }

@@ -1,4 +1,6 @@
 qt_add_library(NovaSettingsLib STATIC
+    src/SettingsNavigator.cpp
+    src/SettingsNavigator.h
     src/SystemInfoProvider.cpp
     src/SystemInfoProvider.h
     src/SystemBackend.cpp
@@ -37,6 +39,7 @@ qt_add_qml_module(nova-settings
     OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/qml/Nova/Settings"
     QML_FILES
         qml/Main.qml
+        qml/WallpaperSettingsPage.qml
         qml/WifiSettingsPage.qml
         qml/BluetoothSettingsPage.qml
 )

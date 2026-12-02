@@ -50,7 +50,10 @@ public:
     void stopService();
 
     QString collectAssessmentJson();
-    QString prepareSecurityAction(const QString& actionId, QString& errorNameOut, QString& errorMsgOut);
+    QString prepareSecurityAction(const QString& actionId,
+                                  QString& errorNameOut,
+                                  QString& errorMsgOut,
+                                  const QString& callerBusName = QString());
     void setWorkerTimeoutMs(int timeoutMs);
 
     QDBusConnection serviceBus() const { return m_serviceBus; }

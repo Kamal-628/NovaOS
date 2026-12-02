@@ -1,0 +1,34 @@
+#!/bin/sh
+# Nova OS Anaconda Web UI Opener
+# Target path on LiveOS media: /usr/libexec/anaconda/nova-webui-opener
+# Contract: invoked by /usr/libexec/anaconda/webui-desktop with the local Web UI URL.
+
+set -eu
+
+if [ "$#" -lt 1 ]; then
+    echo "Usage: $0 <local-anaconda-webui-url>" >&2
+    exit 2
+fi
+
+TARGET_URL="$1"
+
+# Security boundary: allow strictly loopback HTTP(S) URLs served by local cockpit-ws
+# and reject userinfo (@) or host-suffix confusion such as localhost:9090@evil.com.
+if ! printf '%s\n' "$TARGET_URL" | grep -Eq '^https?://(127\.0\.0\.1|localhost)(:[0-9]{1,5})?(/|$)' ||
+   printf '%s\n' "$TARGET_URL" | grep -Eq '^https?://[^/]*@'; then
+    echo "Refusing non-loopback Anaconda Web UI URL: $TARGET_URL" >&2
+    exit 1
+fi
+
+if command -v chromium >/dev/null 2>&1; then
+    exec chromium --app="$TARGET_URL" --new-window --no-first-run
+elif command -v google-chrome >/dev/null 2>&1; then
+    exec google-chrome --app="$TARGET_URL" --new-window --no-first-run
+elif command -v firefox >/dev/null 2>&1; then
+    exec firefox --new-window "$TARGET_URL"
+elif command -v xdg-open >/dev/null 2>&1; then
+    exec xdg-open "$TARGET_URL"
+fi
+
+echo "No supported graphical browser available to open Anaconda Web UI at $TARGET_URL" >&2
+exit 127

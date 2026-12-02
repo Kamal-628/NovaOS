@@ -15,7 +15,7 @@ NovaTheme::NovaTheme(QObject* parent) : QObject(parent) {
 }
 
 NovaTheme* NovaTheme::instance() {
-    static NovaTheme s_instance;
+    static NovaTheme s_instance(nullptr);
     return &s_instance;
 }
 

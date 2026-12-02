@@ -298,6 +298,14 @@ private slots:
         nova::performance::PerformanceService badSvc(clientBus, clientBus, badScript);
         QCOMPARE(badSvc.collectSnapshotJson(), QStringLiteral("{}"));
 
+        // Missing Polkit authority on system bus must fail closed when applying a profile
+        nova::performance::PerformanceService noPolkitSvc(
+            clientBus, QDBusConnection(QStringLiteral("perf_no_polkit_bus")), badScript);
+        QString errName;
+        QString errMsg;
+        QVERIFY(noPolkitSvc.applyProfile(QStringLiteral("Balanced"), errName, errMsg).isEmpty());
+        QCOMPARE(errName, QStringLiteral("org.novaos.Performance.PolkitUnavailable"));
+
         QDBusConnection::disconnectFromBus(QStringLiteral("perf-client-bus"));
     }
 

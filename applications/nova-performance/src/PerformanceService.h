@@ -53,7 +53,10 @@ public:
 
     QString collectSnapshotJson();
     QStringList listProfiles() const;
-    QString applyProfile(const QString& profileName, QString& errorNameOut, QString& errorMsgOut);
+    QString applyProfile(const QString& profileName,
+                         QString& errorNameOut,
+                         QString& errorMsgOut,
+                         const QString& callerBusName = QString());
 
     // Exposed cleanly so tests can swap custom system D-Bus power daemons
     QDBusConnection serviceBus() const { return m_serviceBus; }

@@ -9,7 +9,8 @@ This document defines the exact system, build-time, runtime, and packaging depen
 | Category | Package / Project | Role in Nova OS | License |
 |---|---|---|---|
 | Base OS | Fedora Linux (`x86_64`) | Upstream kernel, glibc, coreutils, RPM ecosystem | Various (FSF/OSI) |
-| Kernel | `kernel` (Fedora mainline-tracked) | DRM/KMS, `libinput`, Btrfs, dm-crypt, eBPF, cgroups v2 | GPL-2.0-only |
+| Kernel | `kernel`, `kernel-core`, `kernel-modules`, `kernel-modules-extra`, `linux-firmware`, `microcode_ctl`, `amd-ucode-firmware` | Official stable Fedora mainline-tracked kernel (no fork), DRM/KMS, `libinput`, Btrfs, `dm-crypt`, eBPF, SELinux, CPU microcode & vendor firmware blobs ([KERNEL_ARCHITECTURE.md](KERNEL_ARCHITECTURE.md)) | GPL-2.0-only / Redistributable |
+| Boot & External Kernel Modules | `dracut`, `grubby`, `grub2-common`, `grub2-efi-x64`, `shim-x64`, `zram-generator`, `kernel-devel-matched`, `kernel-headers`, `akmods`, `dkms` | Initramfs generation, BLS kernel command-line & multi-kernel retention, ZRAM swap, and optional external module builds (e.g., third-party NVIDIA) | GPL-2.0+ / MIT |
 | Init & Service Manager | `systemd`, `udev`, `dracut` | Boot, `system-update.target`, `systemd-cryptenroll`, user sessions | LGPL-2.1+ |
 | Storage & Encryption | `btrfs-progs`, `cryptsetup`, `udisks2` | `@root/@home/@snapshots` Btrfs layout, LUKS2 FDE, removable media | GPL-2.0+ |
 | Security / MAC | `selinux-policy-targeted`, `polkit`, `firewalld`, `bubblewrap`, `flatpak` | Mandatory access control, privilege escalation, firewall, app sandboxing | GPL-2.0+ / LGPL-2.1+ |

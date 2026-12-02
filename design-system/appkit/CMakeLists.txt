@@ -10,10 +10,14 @@ qt_add_qml_module(NovaAppKit
         include/nova/appkit/NovaNotificationClient.h
         include/nova/appkit/NovaPolkitHelper.h
         include/nova/appkit/NovaPreferences.h
+        include/nova/appkit/NovaThemeController.h
+        include/nova/appkit/NovaWallpaperController.h
         src/NovaApplication.cpp
         src/NovaNotificationClient.cpp
         src/NovaPolkitHelper.cpp
         src/NovaPreferences.cpp
+        src/NovaThemeController.cpp
+        src/NovaWallpaperController.cpp
     QML_FILES
         qml/NovaAppWindow.qml
         qml/NovaToolbar.qml
@@ -26,6 +30,11 @@ target_include_directories(NovaAppKit
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include/nova/appkit
+)
+
+target_compile_definitions(NovaAppKit
+    PRIVATE
+        NOVA_BRANDING_WALLPAPERS_DIR="${CMAKE_SOURCE_DIR}/branding/wallpapers"
 )
 
 target_link_libraries(NovaAppKit

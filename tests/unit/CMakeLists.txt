@@ -87,6 +87,75 @@ nova_apply_compiler_options(tst_backup)
 add_test(NAME tst_backup COMMAND tst_backup)
 set_tests_properties(tst_backup PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+qt_add_executable(tst_installer tst_installer.cpp)
+target_compile_definitions(tst_installer PRIVATE NOVA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(tst_installer PRIVATE
+    Qt6::Test
+)
+nova_apply_compiler_options(tst_installer)
+add_test(NAME tst_installer COMMAND tst_installer)
+set_tests_properties(tst_installer PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(tst_appearance tst_appearance.cpp)
+target_compile_definitions(tst_appearance PRIVATE
+    NOVA_QML_IMPORT_DIR="${CMAKE_BINARY_DIR}/qml"
+    NOVA_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
+target_link_libraries(tst_appearance PRIVATE
+    Qt6::Test
+    Qt6::DBus
+    Qt6::Quick
+    Qt6::QuickControls2
+    NovaDesignSystem
+    NovaDesignSystemplugin
+    NovaAppKit
+    NovaAppKitplugin
+    NovaSettingsLib
+    NovaShellLib
+)
+nova_apply_compiler_options(tst_appearance)
+add_test(NAME tst_appearance COMMAND tst_appearance)
+set_tests_properties(tst_appearance PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(tst_shell_ux tst_shell_ux.cpp)
+target_link_libraries(tst_shell_ux PRIVATE
+    Qt6::Test
+    Qt6::DBus
+    NovaDesignSystem
+    NovaAppKit
+    NovaSettingsLib
+    NovaShellLib
+)
+nova_apply_compiler_options(tst_shell_ux)
+add_test(NAME tst_shell_ux COMMAND tst_shell_ux)
+set_tests_properties(tst_shell_ux PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(tst_display_management tst_display_management.cpp)
+target_link_libraries(tst_display_management PRIVATE
+    Qt6::Test
+    Qt6::DBus
+    NovaDesignSystem
+    NovaAppKit
+    NovaKWinBridge
+    NovaSettingsLib
+    NovaShellLib
+)
+nova_apply_compiler_options(tst_display_management)
+add_test(NAME tst_display_management COMMAND tst_display_management)
+set_tests_properties(tst_display_management PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(tst_wallpaper tst_wallpaper.cpp)
+target_link_libraries(tst_wallpaper PRIVATE
+    Qt6::Test
+    Qt6::DBus
+    NovaDesignSystem
+    NovaAppKit
+    NovaShellLib
+)
+nova_apply_compiler_options(tst_wallpaper)
+add_test(NAME tst_wallpaper COMMAND tst_wallpaper)
+set_tests_properties(tst_wallpaper PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 find_package(GTest QUIET)
 if(GTest_FOUND)
     add_executable(gtest_theme gtest_theme.cpp)

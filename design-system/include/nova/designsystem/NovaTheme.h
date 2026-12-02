@@ -56,7 +56,9 @@ class NovaTheme : public QObject {
     Q_PROPERTY(QString fontFamilyMono READ fontFamilyMono CONSTANT)
 
 public:
-    explicit NovaTheme(QObject* parent = nullptr);
+    // Non-default constructor ensures Qt 6 QML_SINGLETON invokes create(QQmlEngine*, QJSEngine*)
+    // so C++ and QML always share NovaTheme::instance().
+    explicit NovaTheme(QObject* parent);
 
     static NovaTheme* instance();
     static NovaTheme* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);

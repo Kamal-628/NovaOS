@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import Nova.DesignSystem
 
@@ -43,7 +44,7 @@ Item {
         id: menuSurface
         x: root.popupX
         y: root.popupY
-        width: 228
+        width: 268
         height: menuCol.implicitHeight + 12
         elevated: true
         dropShadow: true
@@ -56,7 +57,8 @@ Item {
             let next = root.highlightedIndex
             for (let i = 0; i < root.menuItems.length; ++i) {
                 next = (next + 1) % root.menuItems.length
-                if (!root.menuItems[next].separator) {
+                const candidate = root.menuItems[next]
+                if (!candidate.separator && candidate.enabled !== false) {
                     root.highlightedIndex = next
                     return
                 }
@@ -67,7 +69,8 @@ Item {
             let prev = root.highlightedIndex < 0 ? 0 : root.highlightedIndex
             for (let i = 0; i < root.menuItems.length; ++i) {
                 prev = (prev - 1 + root.menuItems.length) % root.menuItems.length
-                if (!root.menuItems[prev].separator) {
+                const candidate = root.menuItems[prev]
+                if (!candidate.separator && candidate.enabled !== false) {
                     root.highlightedIndex = prev
                     return
                 }
@@ -154,6 +157,9 @@ Item {
                             hoverEnabled: true
                             enabled: rowRoot.modelData.enabled !== false
                             cursorShape: Qt.PointingHandCursor
+                            ToolTip.visible: itemMa.containsMouse && (rowRoot.modelData.tooltip || "").length > 0
+                            ToolTip.delay: 450
+                            ToolTip.text: rowRoot.modelData.tooltip || ""
                             onEntered: root.highlightedIndex = rowRoot.index
                             onClicked: {
                                 const id = rowRoot.modelData.actionId

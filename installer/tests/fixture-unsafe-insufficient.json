@@ -1,0 +1,113 @@
+{
+  "fixture_name": "unsafe-storage-scenarios",
+  "synthetic_only": true,
+  "cases": [
+    {
+      "case_id": "unconfirmed-destructive-plan",
+      "profile_id": "standard",
+      "firmware": "UEFI",
+      "target_disk": {
+        "synthetic_id": "virt-disk-1",
+        "size_gib": 64,
+        "existing_partitions": [],
+        "existing_efi_bootloaders": [],
+        "mounted_partitions": []
+      },
+      "proposed_plan": {
+        "erase_confirmed": false,
+        "clearpart_all": false,
+        "format_existing_efi": false,
+        "encrypt_root": false,
+        "luks_version": "luks2",
+        "efi_size_mib": 600,
+        "boot_size_mib": 1024,
+        "root_size_gib": 60,
+        "efi_encrypted": false,
+        "subvolumes": ["@root", "@home", "@var_log", "@snapshots"]
+      },
+      "expected_valid": false,
+      "expected_reason": "missing_explicit_confirmation"
+    },
+    {
+      "case_id": "insufficient-root-capacity",
+      "profile_id": "standard",
+      "firmware": "UEFI",
+      "target_disk": {
+        "synthetic_id": "virt-small-2",
+        "size_gib": 12,
+        "existing_partitions": [],
+        "existing_efi_bootloaders": [],
+        "mounted_partitions": []
+      },
+      "proposed_plan": {
+        "erase_confirmed": true,
+        "clearpart_all": false,
+        "format_existing_efi": false,
+        "encrypt_root": false,
+        "luks_version": "luks2",
+        "efi_size_mib": 600,
+        "boot_size_mib": 1024,
+        "root_size_gib": 10,
+        "efi_encrypted": false,
+        "subvolumes": ["@root", "@home", "@var_log", "@snapshots"]
+      },
+      "expected_valid": false,
+      "expected_reason": "insufficient_root_space"
+    },
+    {
+      "case_id": "dualboot-efi-reformat-blocked",
+      "profile_id": "manual",
+      "firmware": "UEFI",
+      "target_disk": {
+        "synthetic_id": "virt-dualboot-3",
+        "size_gib": 256,
+        "existing_partitions": [
+          { "id": "p1", "fstype": "efi", "size_mib": 512, "label": "SYSTEM" },
+          { "id": "p2", "fstype": "ntfs", "size_gib": 140, "label": "Windows" }
+        ],
+        "existing_efi_bootloaders": ["Microsoft"],
+        "mounted_partitions": []
+      },
+      "proposed_plan": {
+        "erase_confirmed": true,
+        "clearpart_all": false,
+        "format_existing_efi": true,
+        "encrypt_root": false,
+        "luks_version": "luks2",
+        "efi_size_mib": 512,
+        "boot_size_mib": 1024,
+        "root_size_gib": 100,
+        "efi_encrypted": false,
+        "subvolumes": ["@root", "@home", "@var_log", "@snapshots"]
+      },
+      "expected_valid": false,
+      "expected_reason": "foreign_efi_reformat_blocked"
+    },
+    {
+      "case_id": "encrypted-efi-rejected",
+      "profile_id": "encrypted",
+      "firmware": "UEFI",
+      "target_disk": {
+        "synthetic_id": "virt-disk-4",
+        "size_gib": 64,
+        "existing_partitions": [],
+        "existing_efi_bootloaders": [],
+        "mounted_partitions": []
+      },
+      "proposed_plan": {
+        "erase_confirmed": true,
+        "clearpart_all": false,
+        "format_existing_efi": false,
+        "encrypt_root": true,
+        "luks_version": "luks2",
+        "efi_size_mib": 600,
+        "boot_size_mib": 1024,
+        "root_size_gib": 60,
+        "efi_encrypted": true,
+        "subvolumes": ["@root", "@home", "@var_log", "@snapshots"]
+      },
+      "expected_valid": false,
+      "expected_reason": "encrypted_efi_forbidden"
+    }
+  ]
+}

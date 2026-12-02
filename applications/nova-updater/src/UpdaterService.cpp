@@ -76,7 +76,7 @@ QString UpdaterDbusAdaptor::RefreshMetadata(const QDBusMessage& message) {
     }
     QString errName;
     QString errMsg;
-    const QString result = m_service->refreshMetadata(errName, errMsg);
+    const QString result = m_service->refreshMetadata(errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -95,7 +95,7 @@ QString UpdaterDbusAdaptor::PlanSnapshotAction(const QString& action,
     }
     QString errName;
     QString errMsg;
-    const QString result = m_service->planSnapshotAction(action, snapshotId, errName, errMsg);
+    const QString result = m_service->planSnapshotAction(action, snapshotId, errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -333,9 +333,11 @@ void UpdaterService::enrichStatusJson(QString& json) {
     json = QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
 }
 
-QString UpdaterService::refreshMetadata(QString& errorNameOut, QString& errorMsgOut) {
+QString UpdaterService::refreshMetadata(QString& errorNameOut,
+                                        QString& errorMsgOut,
+                                        const QString& callerBusName) {
     m_polkit.refreshStatus();
-    const auto auth = m_polkit.checkAction(kPolkitRefreshAction, false);
+    const auto auth = m_polkit.checkAction(kPolkitRefreshAction, false, callerBusName);
     if (auth == nova::appkit::PolkitHelper::AuthResult::Denied) {
         recordAuditEvent(QStringLiteral("Polkit denied refresh-metadata"));
         errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
@@ -356,7 +358,8 @@ QString UpdaterService::refreshMetadata(QString& errorNameOut, QString& errorMsg
 QString UpdaterService::planSnapshotAction(const QString& action,
                                            const QString& snapshotId,
                                            QString& errorNameOut,
-                                           QString& errorMsgOut) {
+                                           QString& errorMsgOut,
+                                           const QString& callerBusName) {
     const QString act = action.trimmed();
     const bool validAction = act == QLatin1String("preview-pre-update") ||
                              act == QLatin1String("preview-retention") ||
@@ -376,7 +379,7 @@ QString UpdaterService::planSnapshotAction(const QString& action,
     m_polkit.refreshStatus();
     const QString requiredPerm =
         (act == QLatin1String("plan-rollback")) ? kPolkitRollbackAction : kPolkitSnapshotAction;
-    const auto auth = m_polkit.checkAction(requiredPerm, false);
+    const auto auth = m_polkit.checkAction(requiredPerm, false, callerBusName);
     if (auth == nova::appkit::PolkitHelper::AuthResult::Denied) {
         recordAuditEvent(QStringLiteral("Polkit denied action: %1").arg(act));
         errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");

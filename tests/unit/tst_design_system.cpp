@@ -7,7 +7,7 @@ class DesignSystemTest : public QObject {
 
 private slots:
     void togglesDarkAndLightModes() {
-        nova::designsystem::NovaTheme theme;
+        nova::designsystem::NovaTheme theme(nullptr);
         QVERIFY(theme.darkMode());
         const QColor darkBg = theme.backgroundPrimary();
 
@@ -17,7 +17,7 @@ private slots:
     }
 
     void clampsGlassOpacity() {
-        nova::designsystem::NovaTheme theme;
+        nova::designsystem::NovaTheme theme(nullptr);
         theme.setGlassOpacity(0.10);
         QCOMPARE(theme.glassOpacity(), 0.35);
 
@@ -26,7 +26,7 @@ private slots:
     }
 
     void supportsReducedMotionAndUiScale() {
-        nova::designsystem::NovaTheme theme;
+        nova::designsystem::NovaTheme theme(nullptr);
         QVERIFY(!theme.reducedMotion());
         QVERIFY(theme.animationFast() > 0);
 
