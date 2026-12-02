@@ -5,7 +5,10 @@ NovaGlassSurface {
     id: root
 
     property alias text: input.text
+    property alias echoMode: input.echoMode
     property string placeholderText: ""
+
+    onActiveFocusChanged: if (activeFocus) input.forceActiveFocus()
 
     implicitWidth: 240
     implicitHeight: 36

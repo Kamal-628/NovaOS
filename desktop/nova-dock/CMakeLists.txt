@@ -25,6 +25,7 @@ target_link_libraries(NovaDock
         Qt6::Gui
         Qt6::Quick
         NovaDesignSystem
+        NovaKWinBridge
 )
 
 nova_apply_compiler_options(NovaDock)

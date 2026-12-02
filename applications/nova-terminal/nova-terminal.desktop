@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Comment=PTY shell emulator
+Exec=nova-terminal
+Icon=app-terminal
+Categories=System;TerminalEmulator;Development;
+Terminal=false

@@ -18,6 +18,35 @@ nova_apply_compiler_options(tst_system_info)
 add_test(NAME tst_system_info COMMAND tst_system_info)
 set_tests_properties(tst_system_info PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+qt_add_executable(tst_kwin_bridge tst_kwin_bridge.cpp)
+target_link_libraries(tst_kwin_bridge PRIVATE Qt6::Test NovaKWinBridge)
+nova_apply_compiler_options(tst_kwin_bridge)
+add_test(NAME tst_kwin_bridge COMMAND tst_kwin_bridge)
+set_tests_properties(tst_kwin_bridge PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(tst_app_ecosystem tst_app_ecosystem.cpp)
+target_link_libraries(tst_app_ecosystem PRIVATE
+    Qt6::Test
+    NovaAppKit
+    NovaSettingsLib
+    NovaFinderLib
+    NovaTerminalLib
+    NovaPreviewLib
+)
+nova_apply_compiler_options(tst_app_ecosystem)
+add_test(NAME tst_app_ecosystem COMMAND tst_app_ecosystem)
+set_tests_properties(tst_app_ecosystem PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(tst_wifi_bluetooth tst_wifi_bluetooth.cpp)
+target_link_libraries(tst_wifi_bluetooth PRIVATE
+    Qt6::Test
+    Qt6::DBus
+    NovaSettingsLib
+)
+nova_apply_compiler_options(tst_wifi_bluetooth)
+add_test(NAME tst_wifi_bluetooth COMMAND tst_wifi_bluetooth)
+set_tests_properties(tst_wifi_bluetooth PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 find_package(GTest QUIET)
 if(GTest_FOUND)
     add_executable(gtest_theme gtest_theme.cpp)

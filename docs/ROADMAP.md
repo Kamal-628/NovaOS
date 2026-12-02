@@ -7,48 +7,47 @@
 ## Phase 1: Architecture and Design System
 - **Goal:** Finalize system architecture, repository scaffolding, CI checks, and the `NovaKit` UI design system & visual identity.
 - **Key Deliverables:**
-  - Architecture docs and ADRs (`docs/` — **In Progress / Current Phase**)
-  - Original Nova OS branding assets (vector logo, geometric icon theme `nova-icons`, open-source typography config, default wallpapers)
-  - `NovaKit` (`libnovakit` + `org.novaos.kit` QML module): color/glass tokens, `NovaWindow`, unified toolbar, sidebar, buttons, sheets, `DBusMenu` export helper
-  - GitHub Actions CI workflow for C++20/Qt6 builds, Rust `cargo test`/`clippy`, and clang-format/linting
+  - Architecture docs and ADRs (`docs/` — **Completed & Maintained**)
+  - Original Nova OS branding assets (`branding/`: SVG logos, app icons, Light/Dark aurora wallpapers, brand tokens — **Implemented**)
+  - `Nova.DesignSystem` (`design-system/`: `NovaTheme` with reduced-motion & UI scale tokens, `NovaGlassSurface` with lazy `MultiEffect` shadow, `NovaWindowFrame` drag/resize/tiling chrome, `NovaContextMenu`, `NovaSwitch`, `NovaSlider`, `NovaSegmentedControl`, `NovaButton`, `NovaCard`, `NovaTextField` — **Implemented**)
+  - GitHub Actions CI workflow for C++20/Qt6 builds, Rust `cargo test`/`clippy`, and formatting (`ci.yml` — **Implemented**)
 - **Independent Verification Gate:**
   - `NovaKit` gallery application builds cleanly on Fedora container in CI and passes `QtQuickTest` + offscreen theme contrast/accessibility checks.
 
 ## Phase 2: Desktop Shell
-- **Goal:** Build a functional, standalone `nova-shell` running on `kwin_wayland` with core spatial chrome.
+- **Goal:** Build a functional, standalone `nova-shell` with core spatial chrome.
 - **Key Deliverables:**
-  - `nova-menubar` (global menu bar via `org_kde_kwin_appmenu` + `DBusMenu`, system tray/status bar)
-  - `nova-dock` (animated dock, pinned apps, running state tracking, window preview popups)
-  - `nova-launchpad` (fullscreen app launcher grid)
-  - `nova-controlcenter` & `nova-osd` (UI surfaces backed initially by mock/standard `UPower`/`NetworkManager`/`PipeWire` bindings)
-  - `nova-notifications` & `nova-spotlight` (notification drawer + UI shell)
+  - Global menu bar (`nova-shell`: active app title, window/space menus, `org_kde_kwin_appmenu` protocol listener, `UPower`/`NetworkManager`/display/clock indicators — **In development**)
+  - `nova-dock` (`Nova.Dock`: SVG icons, hover magnification, live Wayland running counts, right-click context menu, keyboard nav — **In development**)
+  - `nova-launchpad` (`Nova.Launchpad`: XDG `.desktop` app scanning, category pills, search & keyboard nav — **In development**)
+  - `nova-controlcenter` & `nova-osd` — **Planned**
+  - `nova-notifications` & `nova-spotlight` — **Planned**
 - **Independent Verification Gate:**
-  - Headless `kwin_wayland --virtual` CI test launches `nova-shell`, opens a `NovaKit` test window, verifies global menu registration, dock running indicator, notification delivery, and clean shutdown without leaks/crashes.
+  - `tst_shell_models`, `nova_qml_tests`, and `tst_wayland_session` launch and test `DockModel`, `LauncherModel`, QML components, and real Wayland client sessions cleanly.
 
 ## Phase 3: Window Management and Desktop Integration
-- **Goal:** Implement KWin compositor plugins for spatial multitasking, gestures, shaders, and multi-monitor workflows.
+- **Goal:** Implement compositor integration, workspace management, tiling, Mission Control, and multi-monitor awareness.
 - **Key Deliverables:**
-  - `nova-kwin-bridge` ABI isolation layer
-  - `nova-effect-glass` (Kawase backdrop blur + specular border shader)
-  - `nova-effect-missioncontrol` & Virtual Desktops (Spaces strip + exposé)
-  - `nova-effect-stagemanager` (active window group + left thumbnail rail)
-  - `nova-effect-hotcorners` & `nova-gestures` (3/4-finger `libinput` swipe/pinch mapping)
-  - Multi-monitor hot-plug, per-display fractional scaling, and display arrangement persistence
+  - `nova-kwin-bridge` (`KWinDBusClient` + `NovaWaylandServer` on `Qt6::WaylandCompositor` + `XdgShell` + `XdgDecorationManagerV1` + `AppMenuProtocol` — **In development**)
+  - Mission Control (`MissionControlView.qml`), Application Switcher (`AppSwitcherOverlay.qml`), Virtual Desktop Spaces, Window Tiling (`LeftHalf`, `RightHalf`, `Maximized`, `Centered`), Fullscreen handling, and Crash Recovery — **In development**
+  - `DisplayModel` (`QGuiApplication::screens()` multi-monitor & DPR tracking — **In development**)
+  - KWin-native C++ effects (`nova-effect-glass` Kawase blur, `nova-effect-stagemanager`, `nova-effect-hotcorners`, `libinput` gestures) — **Planned** (requires `kwin-devel` / `kwin_wayland` host packages)
 - **Independent Verification Gate:**
   - Automated `kwin_wayland --virtual` multi-output tests validating space switching, Stage Manager grouping, hot-corner D-Bus triggers, synthetic gesture replay, and shader frame-time budgets (<4ms pass on reference GPU).
 
 ## Phase 4: Native Applications
-- **Goal:** Deliver the first-party native application suite in C++20 / Qt 6 / QML using `NovaKit`.
+- **Goal:** Deliver the first-party native application suite in C++20 / Qt 6 / QML using `NovaAppKit`.
 - **Key Deliverables:**
-  - `nova-files` (Finder-equivalent) + `nova-quicklook` (`bwrap`-sandboxed preview workers)
-  - `nova-settings` (System Settings modular shell)
-  - `nova-browser` (`QtWebEngine` + content blocker + hardware decode)
-  - `nova-mail` & `nova-calendar` (IMAP/SMTP/JMAP, CalDAV/CardDAV)
-  - `nova-notes` & `nova-photos`
-  - `nova-music` & `nova-video` (PipeWire + GStreamer + MPRIS2)
-  - `nova-vault` UI & `nova-store` UI
+  - `NovaAppKit` (`Nova.AppKit` shared app window, toolbar, dialogs, `QSettings` preferences, and D-Bus notification client) *(In development)*
+  - `nova-settings` (15 configuration pages + `org.freedesktop.NetworkManager`/`org.bluez`/`org.freedesktop.PolicyKit1` D-Bus management + `org.novaos.Shell1` appearance sync) *(In development)*
+  - `nova-finder` (directory browsing, mounted volumes, List/Grid/Column views, search, Trash, confirmed delete, Quick Look handoff) *(In development)*
+  - `nova-terminal` (real Linux `<pty.h>` multi-tab shell sessions, search, clipboard, preferences) *(In development)*
+  - `nova-preview` (image, PDF via `poppler-utils`, and text/code previewer with metadata and zoom) *(In development)*
+  - `nova-browser` (`QtWebEngine` + content blocker + hardware decode) *(Planned)*
+  - `nova-mail` & `nova-calendar` (IMAP/SMTP/JMAP, CalDAV/CardDAV) *(Planned)*
+  - `nova-notes`, `nova-photos`, `nova-music`, `nova-video`, `nova-vault` UI, `nova-store` UI *(Planned)*
 - **Independent Verification Gate:**
-  - Per-application unit tests, `QtQuickTest` UI suite, Quick Look parser fuzzing inside `bwrap`, and browser/mail HTML isolation tests.
+  - Per-application unit tests (`tst_app_ecosystem`), `QtQuickTest` UI suite (`nova_qml_tests`), Quick Look parser fuzzing inside `bwrap`, and browser/mail HTML isolation tests.
 
 ## Phase 5: System Services
 - **Goal:** Implement memory-safe Rust background & privileged daemons and connect native apps to them via D-Bus / Unix sockets.

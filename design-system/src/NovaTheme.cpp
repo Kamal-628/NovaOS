@@ -1,10 +1,18 @@
 #include "nova/designsystem/NovaTheme.h"
 
+#include <QProcessEnvironment>
+
 #include <algorithm>
+#include <cmath>
 
 namespace nova::designsystem {
 
-NovaTheme::NovaTheme(QObject* parent) : QObject(parent) {}
+NovaTheme::NovaTheme(QObject* parent) : QObject(parent) {
+    const QString envMotion = QProcessEnvironment::systemEnvironment().value(QStringLiteral("NOVA_REDUCED_MOTION"));
+    if (envMotion == QLatin1String("1") || envMotion.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0) {
+        m_reducedMotion = true;
+    }
+}
 
 NovaTheme* NovaTheme::instance() {
     static NovaTheme s_instance;
@@ -56,8 +64,45 @@ void NovaTheme::setAccentColor(const QColor& color) {
     emit themeChanged();
 }
 
+bool NovaTheme::reducedMotion() const noexcept {
+    return m_reducedMotion;
+}
+
+void NovaTheme::setReducedMotion(bool reduced) {
+    if (m_reducedMotion == reduced) {
+        return;
+    }
+    m_reducedMotion = reduced;
+    emit themeChanged();
+}
+
+bool NovaTheme::dockMagnification() const noexcept {
+    return m_dockMagnification;
+}
+
+void NovaTheme::setDockMagnification(bool enabled) {
+    if (m_dockMagnification == enabled) {
+        return;
+    }
+    m_dockMagnification = enabled;
+    emit themeChanged();
+}
+
+qreal NovaTheme::uiScale() const noexcept {
+    return m_uiScale;
+}
+
+void NovaTheme::setUiScale(qreal scale) {
+    const qreal clamped = std::clamp(scale, 0.85, 1.40);
+    if (qFuzzyCompare(m_uiScale, clamped)) {
+        return;
+    }
+    m_uiScale = clamped;
+    emit themeChanged();
+}
+
 QColor NovaTheme::backgroundPrimary() const {
-    return m_darkMode ? QColor(QStringLiteral("#0B1120")) : QColor(QStringLiteral("#EEF2FF"));
+    return m_darkMode ? QColor(QStringLiteral("#090E1A")) : QColor(QStringLiteral("#EEF2FF"));
 }
 
 QColor NovaTheme::backgroundSecondary() const {
@@ -65,23 +110,23 @@ QColor NovaTheme::backgroundSecondary() const {
 }
 
 QColor NovaTheme::glassFill() const {
-    QColor base = m_darkMode ? QColor(18, 24, 38) : QColor(248, 250, 252);
+    QColor base = m_darkMode ? QColor(18, 25, 40) : QColor(250, 252, 255);
     base.setAlphaF(m_glassOpacity);
     return base;
 }
 
 QColor NovaTheme::glassElevatedFill() const {
-    QColor base = m_darkMode ? QColor(28, 36, 56) : QColor(255, 255, 255);
-    base.setAlphaF(std::min(0.95, m_glassOpacity + 0.10));
+    QColor base = m_darkMode ? QColor(28, 37, 58) : QColor(255, 255, 255);
+    base.setAlphaF(std::min(0.95, m_glassOpacity + 0.11));
     return base;
 }
 
 QColor NovaTheme::glassBorder() const {
-    return m_darkMode ? QColor(255, 255, 255, 42) : QColor(15, 23, 42, 28);
+    return m_darkMode ? QColor(255, 255, 255, 44) : QColor(15, 23, 42, 26);
 }
 
 QColor NovaTheme::glassHighlight() const {
-    return m_darkMode ? QColor(255, 255, 255, 22) : QColor(255, 255, 255, 165);
+    return m_darkMode ? QColor(255, 255, 255, 26) : QColor(255, 255, 255, 185);
 }
 
 QColor NovaTheme::textPrimary() const {
@@ -96,8 +141,36 @@ QColor NovaTheme::textMuted() const {
     return m_darkMode ? QColor(QStringLiteral("#94A3B8")) : QColor(QStringLiteral("#64748B"));
 }
 
+qreal NovaTheme::shadowOpacity() const noexcept {
+    return m_darkMode ? 0.44 : 0.18;
+}
+
+int NovaTheme::menuBarHeight() const noexcept {
+    return scaled(30);
+}
+
+int NovaTheme::dockHeight() const noexcept {
+    return scaled(68);
+}
+
+int NovaTheme::animationFast() const noexcept {
+    return m_reducedMotion ? 0 : 120;
+}
+
+int NovaTheme::animationNormal() const noexcept {
+    return m_reducedMotion ? 0 : 180;
+}
+
+int NovaTheme::animationSpring() const noexcept {
+    return m_reducedMotion ? 0 : 210;
+}
+
 void NovaTheme::toggleTheme() {
     setDarkMode(!m_darkMode);
+}
+
+int NovaTheme::scaled(int px) const noexcept {
+    return static_cast<int>(std::lround(static_cast<double>(px) * m_uiScale));
 }
 
 }  // namespace nova::designsystem

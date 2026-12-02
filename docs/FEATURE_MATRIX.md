@@ -1,6 +1,6 @@
 # Nova OS — Feature Matrix
 
-> **Current Status Policy:** Nova OS is in **Phase 2 (Source Repository Foundation)**. Prototype code exists for the design system, shell, dock, launchpad, and initial System Settings app (`In development`, pending local `-devel` toolchain compilation); all unbuilt modules remain `Planned`. Status values follow the four official classifications: `Planned`, `In development`, `Implemented`, `Platform dependent`.
+> **Current Status Policy:** Nova OS is in active **Phase 2–4 development (`In development`)**. Core Wayland shell/compositor (`nova-shell`), `Nova.DesignSystem`, `Nova.AppKit`, `nova-settings` (15 real-backend panes), `nova-finder`, `nova-terminal`, and `nova-preview` compile and pass offscreen/PTY/Wayland tests; unbuilt apps/services remain `Planned`. Status values follow the four official classifications: `Planned`, `In development`, `Implemented`, `Platform dependent`.
 
 ## Classification Legend
 
@@ -20,24 +20,24 @@
 
 | # | Feature | Component(s) | Status | Dependency Scope | Target Phase | Notes & Platform Dependencies |
 |---|---|---|---|---|---|---|
-| 1 | Custom Nova desktop shell | `nova-shell`, `Nova.DesignSystem` | In development | Independent | Phase 2 | Prototype QML/C++20 shell created in `desktop/nova-shell`; Wayland layer-shell integration planned for Phase 3. |
-| 2 | Global menu bar | `nova-shell`, `Nova.DesignSystem` | In development | Independent | Phase 2 | Prototype global menu bar in `nova-shell`; `org_kde_kwin_appmenu` + `DBusMenu` planned for Phase 3. |
-| 3 | Animated Dock | `nova-dock` (`Nova.Dock`) | In development | Independent | Phase 2 | `DockModel` + `FloatingDock.qml` implemented; live window thumbnails & Stacks planned. |
-| 4 | Launchpad | `nova-launchpad` (`Nova.Launchpad`) | In development | Independent | Phase 2 | `LauncherModel` + `LaunchpadOverlay.qml` implemented; XDG `.desktop` scanning planned. |
-| 5 | Finder (Nova Files) | `nova-files` | Planned | Independent | Phase 4 | Miller columns, icon/list/gallery views, tags, VFS network mounts. |
-| 6 | Quick Look | `nova-quicklook` | Planned | Independent | Phase 4 | Spacebar instant preview using `bwrap`-sandboxed format workers. |
-| 7 | Mission Control | `nova-effect-missioncontrol` | Planned | Independent | Phase 3 | KWin C++ effect for window exposé and space management. |
-| 8 | Stage Manager | `nova-effect-stagemanager` | Planned | Independent | Phase 3 | Active app window grouping + left-edge live thumbnail rail. |
-| 9 | Virtual desktops | `kwin_wayland`, `nova-shell` | Planned | Independent | Phase 3 | Spaces creation, per-display spaces, smooth horizontal transitions. |
+| 1 | Custom Nova desktop shell | `nova-shell`, `Nova.DesignSystem`, `NovaKWinBridge` | In development | Independent | Phase 2 / 3 | Embedded `QtWaylandCompositor` + `XdgShell` + `ServerSideDecoration` + crash recovery implemented; KWin layer-shell session pending `layer-shell-qt`/`kwin-wayland`. |
+| 2 | Global menu bar | `nova-shell`, `AppMenuProtocol` | In development | Independent | Phase 2 / 3 | Window/Space menus, system indicators, and `org_kde_kwin_appmenu_manager` Wayland global implemented; full `DBusMenu` tree ingestion planned. |
+| 3 | Animated Dock | `nova-dock` (`Nova.Dock`) | In development | Independent | Phase 2 | Proximity-aware magnification, SVG icons, active focus pill, live Wayland window counts, context menus, and keyboard nav implemented; live window thumbnails & Stacks planned. |
+| 4 | Launchpad | `nova-launchpad` (`Nova.Launchpad`) | In development | Independent | Phase 2 | XDG `.desktop` scanning, category pills, search filtering, keyboard nav, and Wayland app launch implemented. |
+| 5 | Finder (Nova Files) | `nova-finder` | In development | Independent | Phase 4 | Functional directory browser, mounted volumes (`QStorageInfo`/`gio`), create/rename/copy/move/trash/permanent-delete (confirmed), search, List/Grid/Column views, Properties, hidden files, Quick Look launch; `bwrap` SMB/SFTP VFS planned. |
+| 6 | Quick Look (Nova Preview) | `nova-preview` | In development | Independent | Phase 4 | Standalone previewer for images (`QImage`/SVG), PDFs (`pdfinfo`/`pdftoppm`), text/code (`QMimeDatabase`), metadata, zoom, and page navigation; explicit unsupported notice for audio/video/archives/`bwrap` isolation planned. |
+| 7 | Mission Control | `MissionControlView`, `WaylandWindowModel`, `KWinDBusClient` | In development | Independent | Phase 3 | Spaces strip, live window overview grid, move-to-space, and KWin `overview` D-Bus trigger implemented; live scaled surface shaders planned. |
+| 8 | Stage Manager | `nova-effect-stagemanager` | Planned | Independent | Phase 3 | Active app window grouping + left-edge live thumbnail rail (requires `kwin-devel`). |
+| 9 | Virtual desktops | `WaylandWindowModel`, `KWinDBusClient` | In development | Independent | Phase 3 | Multi-space creation/switching (`Ctrl+Left/Right`), per-space window filtering, and KWin `setCurrentDesktop` D-Bus sync implemented. |
 | 10 | Control Center | `nova-controlcenter` | Planned | Hardware Dependent | Phase 2 | Core UI is independent; Wi-Fi/BT/Brightness toggles depend on hardware/drivers. |
-| 11 | System Settings | `nova-settings` | In development | Independent | Phase 4 | Initial working prototype with Appearance & Host System Info (`applications/nova-settings`). |
+| 11 | System Settings | `nova-settings`, `NetworkManagerBackend`, `BluetoothBackend`, `PolkitHelper`, `SystemBackend` | In development (Platform dependent) | Hardware Dependent | Phase 4 | 15 pages including interactive D-Bus Wi-Fi (`org.freedesktop.NetworkManager` + `SecretAgent` + Polkit checks: scan, WPA/WPA2/WPA3/hidden connect, IP/DNS details, saved auto-join/forget) and BlueZ (`org.bluez` `ObjectManager`/`Adapter1`/`Device1`/`Battery1`/`Agent1`: discovery, passkey confirm, pair/connect/disconnect/forget, multi-adapter). Live radio hardware depends on host NIC/BT hardware; 802.1X enterprise provisioning requires existing profile. |
 | 12 | Spotlight-style search | `nova-spotlight`, `nova-indexd` | Planned | Independent | Phase 2 / 5 | UI in Phase 2; Rust `tantivy` indexer in Phase 5. |
 | 13 | Notification Center | `nova-notifications` | Planned | Independent | Phase 2 | `org.freedesktop.Notifications` host + grouped history + Focus filtering. |
 | 14 | Widgets | `nova-notifications`, `nova-shell` | Planned | Independent | Phase 2 / 4 | Interactive QML widgets; weather/calendar feeds depend on external network/accounts. |
 | 15 | Hot Corners | `nova-effect-hotcorners` | Planned | Independent | Phase 3 | KWin screen-edge bindings mapped to Mission Control, Lock, Desktop, Quick Note. |
 | 16 | Trackpad gestures | `nova-gestures`, `libinput` | Planned (Platform dependent) | Hardware Dependent | Phase 3 | 3/4-finger swipe & pinch curves depend on physical multi-touch `libinput` trackpad hardware. |
-| 17 | Multi-monitor management | `kwin_wayland`, `nova-settings` | Planned (Platform dependent) | Hardware Dependent | Phase 3 | Mixed-DPI fractional scaling and hot-plug rely on physical GPU DRM outputs & monitors. |
-| 18 | Native application ecosystem | `NovaKit`, `nova-*` apps | Planned | Independent | Phase 4 | Shared C++20/Qt 6/QML foundation with Nova Glass design tokens. |
+| 17 | Multi-monitor management | `DisplayModel`, `nova-settings`, `QWaylandXdgOutputManagerV1` | In development (Platform dependent) | Hardware Dependent | Phase 3 | Live `QGuiApplication::screens()` resolution/DPR tracking and Displays tab implemented; physical KWin per-output arrangement requires KWin/hardware. |
+| 18 | Native application ecosystem | `NovaAppKit` (`Nova.AppKit`), `nova-finder`, `nova-terminal`, `nova-preview`, `nova-settings` | In development | Independent | Phase 4 | Shared C++20/Qt 6/QML application shell (`NovaApplication`, `NovaPreferences` via `QSettings`, `NovaNotificationClient` D-Bus, compositor-aware single-frame `NovaAppWindow`, `NovaToolbar`, dialogs) + single-window multi-tab real PTY `nova-terminal`; `DBusMenu` global export planned. |
 | 19 | Browser | `nova-browser` (`QtWebEngine`) | Planned | External Service / Protocol | Phase 4 | Local shell independent; web standards & security fixes track upstream `qt6-qtwebengine`. |
 | 20 | Mail and Calendar | `nova-mail`, `nova-calendar` | Planned | External Service / Protocol | Phase 4 | Requires external IMAP/SMTP/JMAP & CalDAV/CardDAV servers for live sync. |
 | 21 | Notes and Photos | `nova-notes`, `nova-photos` | Planned | Independent | Phase 4 | Local SQLite/Markdown & non-destructive GPU photo editing; cloud sync optional. |

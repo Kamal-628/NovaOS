@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Preview
+Comment=Preview images, PDF documents, and text files
+Exec=nova-preview
+Icon=app-preview
+Categories=Utility;Graphics;
+Terminal=false

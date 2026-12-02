@@ -1,6 +1,9 @@
 #include "SystemInfoProvider.h"
 
+#include <QDBusConnection>
+#include <QDBusInterface>
 #include <QFile>
+#include <QProcessEnvironment>
 #include <QSysInfo>
 #include <QTextStream>
 
@@ -47,6 +50,99 @@ QString SystemInfoProvider::hostName() const {
 
 QString SystemInfoProvider::qtVersion() const {
     return QString::fromLatin1(qVersion());
+}
+
+QString SystemInfoProvider::waylandDisplay() const {
+    const QString val = QProcessEnvironment::systemEnvironment().value(QStringLiteral("WAYLAND_DISPLAY"));
+    return val.isEmpty() ? QStringLiteral("Not set (offscreen/X11)") : val;
+}
+
+nova::compositor::DisplayModel* SystemInfoProvider::displayModel() noexcept {
+    return &m_displayModel;
+}
+
+void SystemInfoProvider::syncDarkModeToShell(bool dark) {
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+    QDBusInterface shellIface(QStringLiteral("org.novaos.Shell1"),
+                              QStringLiteral("/Shell"),
+                              QStringLiteral("org.novaos.Shell1"),
+                              bus);
+    if (shellIface.isValid()) {
+        shellIface.asyncCall(QStringLiteral("setDarkMode"), dark);
+    }
+}
+
+void SystemInfoProvider::syncGlassOpacityToShell(qreal opacity) {
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+    QDBusInterface shellIface(QStringLiteral("org.novaos.Shell1"),
+                              QStringLiteral("/Shell"),
+                              QStringLiteral("org.novaos.Shell1"),
+                              bus);
+    if (shellIface.isValid()) {
+        shellIface.asyncCall(QStringLiteral("setGlassOpacity"), opacity);
+    }
+}
+
+void SystemInfoProvider::syncAccentColorToShell(const QString& hexColor) {
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+    QDBusInterface shellIface(QStringLiteral("org.novaos.Shell1"),
+                              QStringLiteral("/Shell"),
+                              QStringLiteral("org.novaos.Shell1"),
+                              bus);
+    if (shellIface.isValid()) {
+        shellIface.asyncCall(QStringLiteral("setAccentColor"), hexColor);
+    }
+}
+
+void SystemInfoProvider::syncReducedMotionToShell(bool reduced) {
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+    QDBusInterface shellIface(QStringLiteral("org.novaos.Shell1"),
+                              QStringLiteral("/Shell"),
+                              QStringLiteral("org.novaos.Shell1"),
+                              bus);
+    if (shellIface.isValid()) {
+        shellIface.asyncCall(QStringLiteral("setReducedMotion"), reduced);
+    }
+}
+
+void SystemInfoProvider::syncDockMagnificationToShell(bool enabled) {
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+    QDBusInterface shellIface(QStringLiteral("org.novaos.Shell1"),
+                              QStringLiteral("/Shell"),
+                              QStringLiteral("org.novaos.Shell1"),
+                              bus);
+    if (shellIface.isValid()) {
+        shellIface.asyncCall(QStringLiteral("setDockMagnification"), enabled);
+    }
+}
+
+void SystemInfoProvider::syncUiScaleToShell(qreal scale) {
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+    QDBusInterface shellIface(QStringLiteral("org.novaos.Shell1"),
+                              QStringLiteral("/Shell"),
+                              QStringLiteral("org.novaos.Shell1"),
+                              bus);
+    if (shellIface.isValid()) {
+        shellIface.asyncCall(QStringLiteral("setUiScale"), scale);
+    }
 }
 
 }  // namespace nova::settings

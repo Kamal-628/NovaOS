@@ -24,6 +24,22 @@ private slots:
         theme.setGlassOpacity(1.50);
         QCOMPARE(theme.glassOpacity(), 0.96);
     }
+
+    void supportsReducedMotionAndUiScale() {
+        nova::designsystem::NovaTheme theme;
+        QVERIFY(!theme.reducedMotion());
+        QVERIFY(theme.animationFast() > 0);
+
+        theme.setReducedMotion(true);
+        QCOMPARE(theme.animationFast(), 0);
+        QCOMPARE(theme.animationNormal(), 0);
+
+        theme.setUiScale(0.20);
+        QCOMPARE(theme.uiScale(), 0.85);
+        theme.setUiScale(2.50);
+        QCOMPARE(theme.uiScale(), 1.40);
+        QCOMPARE(theme.scaled(100), 140);
+    }
 };
 
 QTEST_MAIN(DesignSystemTest)

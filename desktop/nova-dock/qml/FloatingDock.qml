@@ -6,103 +6,209 @@ NovaGlassSurface {
     id: root
 
     required property var dockModel
+    property int focusedIndex: -1
+    property real pointerX: -1
+    property bool pointerInside: false
 
     signal itemTriggered(string appId)
+    signal contextMenuRequested(string appId, string title, bool running, real popupX, real popupY)
 
     elevated: true
-    cornerRadius: 22
-    implicitWidth: dockRow.implicitWidth + 24
+    dropShadow: true
+    cornerRadius: NovaTheme.scaled(24)
+    implicitWidth: dockRow.implicitWidth + NovaTheme.scaled(28)
     implicitHeight: NovaTheme.dockHeight
+
+    Keys.onLeftPressed: {
+        if (dockRepeater.count > 0) {
+            focusedIndex = focusedIndex <= 0 ? dockRepeater.count - 1 : focusedIndex - 1
+        }
+    }
+    Keys.onRightPressed: {
+        if (dockRepeater.count > 0) {
+            focusedIndex = (focusedIndex + 1) % dockRepeater.count
+        }
+    }
+    Keys.onReturnPressed: {
+        if (focusedIndex >= 0 && focusedIndex < dockRepeater.count) {
+            const item = dockRepeater.itemAt(focusedIndex)
+            if (item) {
+                root.dockModel.activateItem(item.appId)
+                root.itemTriggered(item.appId)
+            }
+        }
+    }
+
+    HoverHandler {
+        id: dockHover
+        onPointChanged: {
+            root.pointerX = point.position.x
+            root.pointerInside = hovered
+        }
+        onHoveredChanged: {
+            root.pointerInside = hovered
+            if (!hovered) {
+                root.pointerX = -1
+            }
+        }
+    }
 
     Row {
         id: dockRow
         anchors.centerIn: parent
-        spacing: 10
+        spacing: NovaTheme.scaled(10)
 
         Repeater {
+            id: dockRepeater
             model: root.dockModel
 
             delegate: Item {
                 id: iconSlot
+                required property int index
                 required property string appId
                 required property string title
                 required property string iconGlyph
+                required property string iconSource
                 required property string accentHex
                 required property bool running
+                required property int openWindows
 
-                width: 48
-                height: 54
+                width: NovaTheme.scaled(48)
+                height: NovaTheme.scaled(56)
 
-                Rectangle {
+                readonly property bool isCurrentActive: root.dockModel.activeAppId === appId && running
+                readonly property bool activeHover: dockMa.containsMouse || root.focusedIndex === index
+                readonly property real centerInDock: root.mapFromItem(iconSlot, width / 2, 0).x
+                readonly property real proximityScale: {
+                    if (!NovaTheme.dockMagnification || NovaTheme.reducedMotion || !root.pointerInside || root.pointerX < 0) {
+                        return activeHover ? 1.10 : 1.0
+                    }
+                    const dist = Math.abs(root.pointerX - centerInDock)
+                    const radius = NovaTheme.scaled(86)
+                    if (dist >= radius) return 1.0
+                    const factor = Math.cos((dist / radius) * (Math.PI / 2))
+                    return 1.0 + 0.26 * factor
+                }
+
+                NovaGlassSurface {
                     id: tooltip
-                    visible: dockMa.containsMouse
+                    visible: iconSlot.activeHover
                     anchors.bottom: tile.top
-                    anchors.bottomMargin: 10
+                    anchors.bottomMargin: 12
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: tipText.implicitWidth + 16
-                    height: 24
-                    radius: 7
-                    color: NovaTheme.glassElevatedFill
-                    border.width: 1
-                    border.color: NovaTheme.glassBorder
+                    width: tipText.implicitWidth + 20
+                    height: NovaTheme.scaled(26)
+                    cornerRadius: 8
+                    elevated: true
+                    dropShadow: true
 
                     Text {
                         id: tipText
                         anchors.centerIn: parent
-                        text: iconSlot.title
-                        font.pixelSize: 11
+                        text: iconSlot.openWindows > 1
+                              ? (iconSlot.title + " (" + iconSlot.openWindows + ")")
+                              : iconSlot.title
+                        font.family: NovaTheme.fontFamilySans
+                        font.pixelSize: NovaTheme.scaled(11)
                         font.weight: Font.Medium
                         color: NovaTheme.textPrimary
                     }
                 }
 
-                Rectangle {
+                Item {
                     id: tile
-                    width: 44
-                    height: 44
-                    radius: 12
+                    width: NovaTheme.scaled(44)
+                    height: NovaTheme.scaled(44)
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
-                    anchors.bottomMargin: dockMa.containsMouse ? 10 : 6
-                    scale: dockMa.pressed ? 0.92 : (dockMa.containsMouse ? 1.18 : 1.0)
-                    color: iconSlot.accentHex
-                    border.width: 1
-                    border.color: "#33FFFFFF"
+                    anchors.bottomMargin: Math.round(6 + (iconSlot.proximityScale - 1.0) * 28)
+                    scale: dockMa.pressed ? 0.90 : iconSlot.proximityScale
 
                     Behavior on scale {
-                        NumberAnimation { duration: 150; easing.type: Easing.OutBack }
+                        enabled: !NovaTheme.reducedMotion
+                        NumberAnimation { duration: NovaTheme.animationFast; easing.type: Easing.OutCubic }
                     }
                     Behavior on anchors.bottomMargin {
-                        NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                        enabled: !NovaTheme.reducedMotion
+                        NumberAnimation { duration: NovaTheme.animationFast; easing.type: Easing.OutCubic }
                     }
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: iconSlot.iconGlyph
-                        font.pixelSize: 16
-                        font.weight: Font.Bold
-                        color: "#FFFFFF"
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 12
+                        visible: iconSlot.iconSource.length === 0
+                        color: iconSlot.accentHex
+                        border.width: 1
+                        border.color: "#44FFFFFF"
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: iconSlot.iconGlyph
+                            font.family: NovaTheme.fontFamilySans
+                            font.pixelSize: NovaTheme.scaled(15)
+                            font.weight: Font.Bold
+                            color: "#FFFFFF"
+                        }
+                    }
+
+                    Image {
+                        anchors.fill: parent
+                        visible: iconSlot.iconSource.length > 0
+                        source: iconSlot.iconSource
+                        sourceSize.width: 64
+                        sourceSize.height: 64
+                        smooth: true
+                        mipmap: true
+                    }
+
+                    Rectangle {
+                        visible: iconSlot.openWindows > 1
+                        anchors.top: parent.top
+                        anchors.right: parent.right
+                        anchors.margins: -3
+                        width: 16; height: 16; radius: 8
+                        color: NovaTheme.accentColor
+                        border.width: 1
+                        border.color: "#FFFFFF"
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: iconSlot.openWindows
+                            font.pixelSize: 9
+                            font.bold: true
+                            color: "#FFFFFF"
+                        }
                     }
                 }
 
                 Rectangle {
                     visible: iconSlot.running
-                    width: 5
-                    height: 5
-                    radius: 2.5
+                    width: iconSlot.isCurrentActive ? 14 : 5
+                    height: 4
+                    radius: 2
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 0
-                    color: NovaTheme.textPrimary
-                    opacity: 0.85
+                    color: iconSlot.isCurrentActive ? NovaTheme.accentColor : NovaTheme.textPrimary
+                    opacity: 0.92
+
+                    Behavior on width {
+                        enabled: !NovaTheme.reducedMotion
+                        NumberAnimation { duration: NovaTheme.animationFast }
+                    }
                 }
 
                 MouseArea {
                     id: dockMa
                     anchors.fill: parent
                     hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: {
+                    onClicked: function(mouse) {
+                        if (mouse.button === Qt.RightButton) {
+                            const pt = iconSlot.mapToItem(null, mouse.x, 0)
+                            root.contextMenuRequested(iconSlot.appId, iconSlot.title, iconSlot.running, pt.x, pt.y - 132)
+                            return
+                        }
                         root.dockModel.activateItem(iconSlot.appId)
                         root.itemTriggered(iconSlot.appId)
                     }

@@ -1,6 +1,6 @@
 # Nova OS — Testing & Verification Strategy
 
-> **Project Status:** Phase 1 (Architecture & Design System). No automated test suites exist or have been executed yet. This document defines the verification gates required across Phases 1–10.
+> **Project Status:** Phases 2–4 (`In development`). Offscreen C++/Qt/QML tests (`tst_app_ecosystem` including real PTY shell execution, `FinderController`, `PreviewController`, `SystemBackend`, `NovaAppKit`, plus `NovaAppKitQml`), live nested `QtWaylandCompositor` client-server protocol tests, and Rust `cargo test` suites are active in-tree. Headless `kwin_wayland` and QEMU/ISO tests remain planned for later phases.
 
 ---
 
@@ -14,18 +14,21 @@
 
 ## 2. Test Pyramid by Component Layer
 
-### 2.1 `NovaKit` & Native Applications (C++20 / Qt 6 / QML)
-- **Unit Tests (`QtTest` / `GoogleTest`):** ViewModels, file/URI parsers, mail MIME/ICS parsers, non-destructive photo adjustment math, content-blocker filter matching.
-- **QML Component & Visual Tests (`QtQuickTest`):** Component rendering, keyboard navigation, Light/Dark contrast ratio checks, AT-SPI2 accessibility labels.
-- **Parser Fuzzing (`libFuzzer`):** Targeted fuzzing of Quick Look previewers (`nova-quicklook` worker binaries) and archive/image/PDF decoders inside Bubblewrap.
+### 2.1 `NovaKit` / `NovaAppKit` & Native Applications (C++20 / Qt 6 / QML)
+- **Unit & Integration Tests (`tst_app_ecosystem`, `tst_wifi_bluetooth`):**
+  - `tst_app_ecosystem` verifies `NovaPreferences`, `NovaNotificationClient`, `SystemBackend` probes, `FinderController` file ops/trash, multi-tab real `/bin/sh` PTY execution/isolation/resize/alternate-screen cleanup, and `PreviewController` image/text/PDF/unsupported formats.
+  - `tst_wifi_bluetooth` launches an isolated private `dbus-daemon` running mock `org.freedesktop.NetworkManager`, `org.freedesktop.PolicyKit1.Authority`, and `org.bluez` services to verify Wi-Fi radio control, scanning, open/WPA2/hidden connections, auth errors, saved profile auto-join/forget, `SecretAgent` interactive challenges, Bluetooth discovery, `Agent1` passkey confirmation (`482910`), battery/RSSI metadata, multi-adapter switching, Polkit denial handling, and D-Bus service stop/restart recovery (explicitly distinct from physical RF hardware validation).
+- **QML Component & Visual Tests (`nova_qml_tests` / `QtQuickTest`):** Component rendering, `NovaAppKit` (`NovaAppWindow`, `NovaToolbar`, `NovaConfirmDialog`), keyboard navigation, and Light/Dark theme transitions.
+- **Parser Fuzzing (`libFuzzer`):** Targeted fuzzing of Quick Look previewers and archive/image/PDF decoders inside Bubblewrap (planned).
 
-### 2.2 Desktop Shell & KWin Integration (`nova-shell`, `nova-kwin-plugins`)
-- **Headless Wayland Session Tests:** Run `kwin_wayland --virtual --exit-with-session` in CI to verify:
-  - `nova-shell` layer-shell surface placement (`menubar`, `dock`, `notifications`, `spotlight`)
-  - `org_kde_kwin_appmenu` / `DBusMenu` menu export and focus switching
-  - Multi-output virtual monitor add/remove/fractional-scaling behavior
-  - Mission Control, Stage Manager, and Hot Corner D-Bus state transitions
-- **Shader Frame-Time Benchmarks:** Automated render-loop timing on Mesa `llvmpipe` (correctness) and physical AMD/Intel GPUs (performance <16.6ms @ 60Hz / <8.3ms @ 120Hz).
+### 2.2 Desktop Shell & Wayland Integration (`nova-shell`, `NovaKWinBridge`)
+- **Offscreen Unit & QML Tests (`QT_QPA_PLATFORM=offscreen`):**
+  - `tst_design_system`, `tst_shell_models`, `tst_system_info`, `tst_kwin_bridge`, `gtest_theme`, and `nova_qml_tests` (`QtQuickTest`) verify models, tiling math, `.desktop` parsing, display enumeration, safe KWin D-Bus fallback, theme transitions, and context menus without requiring a display server.
+- **Live Nested Wayland Protocol Test (`tst_wayland_session`):**
+  - Spawns `NovaWaylandServer` (`QWaylandQuickCompositor` + `QWaylandXdgShell` + `QWaylandXdgDecorationManagerV1` + `AppMenuProtocol`) over an isolated `$XDG_RUNTIME_DIR` Unix socket and launches real `nova-settings` and `nova-terminal` binaries with `QT_QPA_PLATFORM=wayland`.
+  - Verifies real `xdg_toplevel` creation, server-side decoration mode, single-window `nova-terminal` toplevel registration, tiling, virtual workspace migration, fullscreen toggle, abrupt client crash cleanup (`kill()`), relaunch recovery, and graceful `sendClose()`.
+- **Future KWin Virtual Session Tests (Planned for Phase 3/7 with `kwin-wayland`):**
+  - Run `kwin_wayland --virtual --exit-with-session` to test `wlr-layer-shell-unstable-v1` placement, `nova-effect-glass` Kawase blur benchmarks, and multi-output hot-plug.
 
 ### 2.3 Rust System Services (`nova-*d`)
 - **Unit & Property Tests (`cargo test`):** Cryptographic round-trips (`nova-vaultd` Argon2id + XChaCha20-Poly1305), index ranking (`nova-indexd`), Btrfs snapshot retention math (`nova-updated`, `nova-backupd`), and prompt-injection action gates (`nova-aid`).

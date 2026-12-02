@@ -1,6 +1,6 @@
 # Nova OS — Build Architecture & Developer Guide
 
-> **Project Status:** Phase 2 (Source Repository Foundation — `In development`). The CMake/Ninja/Qt 6/Rust source tree, unit/QML test scaffolding, and CI workflows are created. Compilation on a workstation requires installing the Fedora `-devel` packages listed below (`./scripts/check-deps.sh`).
+> **Project Status:** Phase 3 (Wayland Desktop Environment — `In development`). `NovaDesignSystem`, `NovaKWinBridge`, `NovaDock`, `NovaLaunchpad`, `nova-shell`, `nova-settings`, Rust service crates, and unit/QML/Wayland tests are in-tree. Compilation requires the Fedora `-devel` packages listed below (`./scripts/check-deps.sh`).
 
 ---
 

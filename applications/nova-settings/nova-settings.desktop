@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=System Settings
+Comment=Configure Nova OS appearance, hardware, and system services
+Exec=nova-settings
+Icon=app-settings
+Categories=Settings;System;
+Terminal=false

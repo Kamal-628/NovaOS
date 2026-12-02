@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Comment=Browse files and mounted volumes
+Exec=nova-finder
+Icon=app-files
+Categories=System;FileManager;
+Terminal=false

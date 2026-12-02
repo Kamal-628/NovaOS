@@ -1,28 +1,28 @@
-#include <QGuiApplication>
-#include <QQmlApplicationEngine>
 #include <QQmlContext>
 
+#include "BluetoothBackend.h"
+#include "NetworkManagerBackend.h"
+#include "PolkitHelper.h"
+#include "SystemBackend.h"
 #include "SystemInfoProvider.h"
+#include "nova/appkit/NovaApplication.h"
 
 int main(int argc, char* argv[]) {
-    QGuiApplication app(argc, argv);
-    app.setOrganizationName(QStringLiteral("NovaOS"));
-    app.setApplicationName(QStringLiteral("nova-settings"));
-    app.setApplicationVersion(QStringLiteral("0.1.0"));
+    nova::appkit::NovaApplication app(argc, argv,
+                                      QStringLiteral("nova-settings"),
+                                      QStringLiteral("Nova System Settings"));
 
     nova::settings::SystemInfoProvider sysInfo;
+    nova::settings::SystemBackend sysBackend;
+    nova::settings::PolkitHelper polkitHelper;
+    nova::settings::NetworkManagerBackend networkBackend(QDBusConnection::systemBus(), &polkitHelper);
+    nova::settings::BluetoothBackend bluetoothBackend(QDBusConnection::systemBus());
 
-    QQmlApplicationEngine engine;
-    engine.rootContext()->setContextProperty(QStringLiteral("systemInfo"), &sysInfo);
+    app.engine().rootContext()->setContextProperty(QStringLiteral("systemInfo"), &sysInfo);
+    app.engine().rootContext()->setContextProperty(QStringLiteral("systemBackend"), &sysBackend);
+    app.engine().rootContext()->setContextProperty(QStringLiteral("polkitHelper"), &polkitHelper);
+    app.engine().rootContext()->setContextProperty(QStringLiteral("networkBackend"), &networkBackend);
+    app.engine().rootContext()->setContextProperty(QStringLiteral("bluetoothBackend"), &bluetoothBackend);
 
-    QObject::connect(
-        &engine,
-        &QQmlApplicationEngine::objectCreationFailed,
-        &app,
-        []() { QCoreApplication::exit(-1); },
-        Qt::QueuedConnection);
-
-    engine.loadFromModule(QStringLiteral("Nova.Settings"), QStringLiteral("Main"));
-
-    return app.exec();
+    return app.runModule(QStringLiteral("Nova.Settings"), QStringLiteral("Main"));
 }

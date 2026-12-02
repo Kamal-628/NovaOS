@@ -1,6 +1,21 @@
 #include "nova/launchpad/LauncherModel.h"
 
+#include "nova/compositor/DesktopAppScanner.h"
+
+#include <QSet>
+
 namespace nova::launchpad {
+
+namespace {
+QString colorForCategory(const QString& category) {
+    if (category == QLatin1String("System")) return QStringLiteral("#64748B");
+    if (category == QLatin1String("Development")) return QStringLiteral("#334155");
+    if (category == QLatin1String("Internet")) return QStringLiteral("#2563EB");
+    if (category == QLatin1String("Utilities")) return QStringLiteral("#0D9488");
+    if (category == QLatin1String("Media")) return QStringLiteral("#DB2777");
+    return QStringLiteral("#4F46E5");
+}
+}  // namespace
 
 LauncherModel::LauncherModel(QObject* parent) : QAbstractListModel(parent) {
     populateDefaults();
@@ -9,15 +24,52 @@ LauncherModel::LauncherModel(QObject* parent) : QAbstractListModel(parent) {
 
 void LauncherModel::populateDefaults() {
     m_allItems = {
-        {QStringLiteral("nova-settings"), QStringLiteral("System Settings"), QStringLiteral("System"), QStringLiteral("S"), QStringLiteral("#64748B"), true},
-        {QStringLiteral("nova-finder"), QStringLiteral("Files"), QStringLiteral("Core"), QStringLiteral("F"), QStringLiteral("#38BDF8"), false},
-        {QStringLiteral("nova-terminal"), QStringLiteral("Terminal"), QStringLiteral("Developer"), QStringLiteral(">_"), QStringLiteral("#334155"), false},
-        {QStringLiteral("nova-store"), QStringLiteral("Nova Store"), QStringLiteral("System"), QStringLiteral("A"), QStringLiteral("#0EA5E9"), false},
-        {QStringLiteral("nova-preview"), QStringLiteral("Quick Look"), QStringLiteral("Core"), QStringLiteral("Q"), QStringLiteral("#8B5CF6"), false},
-        {QStringLiteral("nova-browser"), QStringLiteral("Browser"), QStringLiteral("Internet"), QStringLiteral("B"), QStringLiteral("#2563EB"), false},
-        {QStringLiteral("nova-notes"), QStringLiteral("Notes"), QStringLiteral("Productivity"), QStringLiteral("N"), QStringLiteral("#F59E0B"), false},
-        {QStringLiteral("nova-security"), QStringLiteral("Security"), QStringLiteral("System"), QStringLiteral("SH"), QStringLiteral("#10B981"), false},
+        {QStringLiteral("nova-settings"), QStringLiteral("System Settings"), QStringLiteral("Nova OS"), QStringLiteral("S"),
+         QStringLiteral("qrc:/nova/branding/icons/app-settings.svg"), QStringLiteral("#64748B"),
+         QStringLiteral("nova-settings"), {}, true},
+        {QStringLiteral("nova-finder"), QStringLiteral("Files"), QStringLiteral("Nova OS"), QStringLiteral("F"),
+         QStringLiteral("qrc:/nova/branding/icons/app-files.svg"), QStringLiteral("#38BDF8"),
+         QStringLiteral("nova-finder"), {}, true},
+        {QStringLiteral("nova-terminal"), QStringLiteral("Terminal"), QStringLiteral("Nova OS"), QStringLiteral(">_"),
+         QStringLiteral("qrc:/nova/branding/icons/app-terminal.svg"), QStringLiteral("#334155"),
+         QStringLiteral("nova-terminal"), {}, true},
+        {QStringLiteral("nova-preview"), QStringLiteral("Preview"), QStringLiteral("Nova OS"), QStringLiteral("Q"),
+         QStringLiteral("qrc:/nova/branding/icons/app-preview.svg"), QStringLiteral("#8B5CF6"),
+         QStringLiteral("nova-preview"), {}, true},
+        {QStringLiteral("nova-browser"), QStringLiteral("Browser"), QStringLiteral("Nova OS"), QStringLiteral("B"),
+         QStringLiteral("qrc:/nova/branding/icons/app-browser.svg"), QStringLiteral("#2563EB"),
+         QString(), {}, false},
+        {QStringLiteral("nova-notes"), QStringLiteral("Notes"), QStringLiteral("Nova OS"), QStringLiteral("N"),
+         QStringLiteral("qrc:/nova/branding/icons/app-notes.svg"), QStringLiteral("#F59E0B"),
+         QString(), {}, false},
     };
+}
+
+void LauncherModel::loadSystemApplications(const QStringList& extraSearchDirs) {
+    const auto scanned = nova::compositor::DesktopAppScanner::scanSystemApplications(extraSearchDirs);
+    QSet<QString> existingIds;
+    for (const auto& item : m_allItems) {
+        existingIds.insert(item.id);
+    }
+
+    for (const auto& entry : scanned) {
+        if (existingIds.contains(entry.id) || entry.terminal) {
+            continue;
+        }
+        AppItem item;
+        item.id = entry.id;
+        item.name = entry.name;
+        item.category = entry.category;
+        item.iconGlyph = entry.name.left(2).toUpper();
+        item.accentHex = colorForCategory(entry.category);
+        item.execProgram = entry.execProgram;
+        item.execArgs = entry.execArgs;
+        item.implemented = true;
+        m_allItems.push_back(item);
+        existingIds.insert(item.id);
+    }
+    rebuildFiltered();
+    emit categoriesChanged();
 }
 
 void LauncherModel::rebuildFiltered() {
@@ -25,9 +77,13 @@ void LauncherModel::rebuildFiltered() {
     m_filtered.clear();
     const QString needle = m_filterText.trimmed();
     for (const auto& item : m_allItems) {
-        if (needle.isEmpty()
-            || item.name.contains(needle, Qt::CaseInsensitive)
-            || item.category.contains(needle, Qt::CaseInsensitive)) {
+        const bool categoryMatch =
+            (m_activeCategory == QLatin1String("All") || item.category == m_activeCategory);
+        const bool textMatch =
+            needle.isEmpty() ||
+            item.name.contains(needle, Qt::CaseInsensitive) ||
+            item.category.contains(needle, Qt::CaseInsensitive);
+        if (categoryMatch && textMatch) {
             m_filtered.push_back(item);
         }
     }
@@ -55,8 +111,14 @@ QVariant LauncherModel::data(const QModelIndex& index, int role) const {
         return item.category;
     case IconGlyphRole:
         return item.iconGlyph;
+    case IconSourceRole:
+        return item.iconSource;
     case AccentHexRole:
         return item.accentHex;
+    case ExecProgramRole:
+        return item.execProgram;
+    case ExecArgsRole:
+        return item.execArgs;
     case ImplementedRole:
         return item.implemented;
     default:
@@ -70,7 +132,10 @@ QHash<int, QByteArray> LauncherModel::roleNames() const {
         {NameRole, "name"},
         {CategoryRole, "category"},
         {IconGlyphRole, "iconGlyph"},
+        {IconSourceRole, "iconSource"},
         {AccentHexRole, "accentHex"},
+        {ExecProgramRole, "execProgram"},
+        {ExecArgsRole, "execArgs"},
         {ImplementedRole, "implemented"},
     };
 }
@@ -88,8 +153,47 @@ void LauncherModel::setFilterText(const QString& text) {
     emit filterTextChanged();
 }
 
+QString LauncherModel::activeCategory() const noexcept {
+    return m_activeCategory;
+}
+
+void LauncherModel::setActiveCategory(const QString& category) {
+    const QString target = category.isEmpty() ? QStringLiteral("All") : category;
+    if (m_activeCategory == target) {
+        return;
+    }
+    m_activeCategory = target;
+    rebuildFiltered();
+    emit activeCategoryChanged();
+}
+
+QStringList LauncherModel::categories() const {
+    QStringList cats{QStringLiteral("All")};
+    for (const auto& item : m_allItems) {
+        if (!cats.contains(item.category)) {
+            cats.push_back(item.category);
+        }
+    }
+    return cats;
+}
+
 int LauncherModel::totalCount() const noexcept {
     return m_allItems.size();
+}
+
+QVariantMap LauncherModel::appInfo(const QString& appId) const {
+    for (const auto& item : m_allItems) {
+        if (item.id == appId) {
+            return {
+                {QStringLiteral("id"), item.id},
+                {QStringLiteral("name"), item.name},
+                {QStringLiteral("execProgram"), item.execProgram},
+                {QStringLiteral("execArgs"), item.execArgs},
+                {QStringLiteral("implemented"), item.implemented},
+            };
+        }
+    }
+    return {};
 }
 
 }  // namespace nova::launchpad

@@ -10,6 +10,8 @@ target_link_libraries(nova_qml_tests
         Qt6::QuickTest
         NovaDesignSystem
         NovaDesignSystemplugin
+        NovaAppKit
+        NovaAppKitplugin
         NovaDock
         NovaDockplugin
         NovaLaunchpad

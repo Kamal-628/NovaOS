@@ -1,6 +1,6 @@
 # Nova OS — Master System Architecture
 
-> **Project Status:** Phase 1 (Architecture & Design System). No OS binaries, shell components, or applications have been implemented yet. This document defines the target architecture for Nova OS.
+> **Project Status:** Phase 3 (`In development` — Desktop Shell, Design System, `nova-kwin-bridge`, embedded `Qt6::WaylandCompositor` + `XdgShell` + `XdgDecorationManagerV1` + `org_kde_kwin_appmenu`, Virtual Desktops, Mission Control, Tiling, and `nova-settings` are implemented in-tree; Phase 4+ apps, Rust D-Bus daemons, KWin C++ plugins, and ISO builds remain `Planned`).
 
 ## 1. Architectural Vision & Guiding Principles
 
@@ -99,7 +99,10 @@ Nova OS uses upstream Fedora `kwin_wayland` as its Wayland compositor (see [ADR-
 | Multi-Monitor Management | KWin `OutputManagement` / `kde-output-management-v2` + `kscreen`-compatible D-Bus adapter | `nova-settings` + `nova-osd` |
 
 ### 4.2 KWin ABI Isolation (`nova-kwin-bridge`)
-Because `libkwin` C++ headers can break across KDE Plasma 6 releases, all direct `KWin::Effect` and `KWin::Workspace` calls live inside a single isolated library (`nova-kwin-bridge`) with automated CI builds against Fedora Rawhide/Branched KWin packages.
+Because `libkwin` C++ headers can break across KDE Plasma 6 releases, all compositor/KWin integration is isolated inside `desktop/nova-kwin-bridge` (`NovaKWinBridge`):
+- **KWin D-Bus Adapter (`KWinDBusClient`):** Probes `org.kde.KWin` (`/KWin`, `/Effects`) over `Qt6::DBus` for virtual desktop switching and `overview` effect triggers when running inside a KWin session, degrading safely when `kwin_wayland` is absent.
+- **Embedded Wayland Compositor Backend (`NovaWaylandServer`):** Uses `Qt6::WaylandCompositor`, `Qt6::WaylandCompositorXdgShell` (`QWaylandQuickCompositor`, `QWaylandXdgShell`, `QWaylandXdgDecorationManagerV1` with `ServerSideDecoration` preferred, `QWaylandXdgOutputManagerV1`), and `org_kde_kwin_appmenu_manager` (`appmenu.xml`) via `libwayland-server`. This enables `nova-shell` to host real Wayland client windows, server-side `NovaWindowFrame` decorations, tiling, virtual desktops, Mission Control, and crash recovery even on non-KDE hosts (such as Fedora GNOME Workstation).
+- **Documented Interface Gaps on Non-KWin Hosts:** When `kwin-devel` and `layer-shell-qt` (`wlr-layer-shell-unstable-v1`) are not installed, KWin-native C++ effects (`nova-effect-glass` Kawase blur, `nova-effect-stagemanager`, `libinput` KWin gestures) cannot be compiled or loaded; `nova-shell` renders panel/dock/overlay layers directly within its own compositor workspace instead.
 
 ---
 
@@ -183,13 +186,13 @@ All native apps share **C++20 + Qt 6 + QML + `NovaKit`**, export `DBusMenu` to `
 - **Implementation Milestones:** Phase 4 (Native Applications).
 
 #### 5.5.2 Nova Settings (`nova-settings`)
-- **Purpose:** Unified system configuration center (Appearance, Displays/Multi-monitor, Trackpad & Gestures, Network, Bluetooth, Sound, Notifications, Focus, Users, Privacy & Security, Updates, Backup, AI & Spotlight).
-- **Technology:** C++20, Qt 6, QML, `NovaKit`.
-- **Internal Architecture:** Modular plugin-based settings pages (`INovaSettingsModule`) grouped into categorized sidebar panes; binds directly to D-Bus system/session daemons and triggers Polkit prompts only when modifying system-wide state.
-- **Dependencies:** `NetworkManager`, `BlueZ`, `UPower`, `kwin_wayland` output management, `nova-updated`, `nova-backupd`, `nova-security`, `nova-aid`, `polkit-qt6`.
-- **APIs:** Consumes system D-Bus APIs; exposes `org.novaos.Settings1` deep-linking (`novaos://settings/displays`).
-- **Security Boundaries:** Never runs as `root`; system edits gated by Polkit rules.
-- **Testing Strategy:** Mock D-Bus backend unit tests for every settings pane; multi-monitor layout serialization tests.
+- **Purpose:** Unified system configuration center (Appearance, Displays/Multi-monitor, Wi-Fi & Network, Bluetooth, Sound, Keyboard & Shortcuts, Mouse & Trackpad, Notifications, Power & Battery, Privacy, Security & Firewall, Users, Storage, System Information, Updates & Recovery).
+- **Technology:** C++20, Qt 6, QML, `NovaAppKit`, QtDBus direct bindings.
+- **Internal Architecture:** Modular page QML views (`WifiSettingsPage`, `BluetoothSettingsPage`, etc.) backed by `NetworkManagerBackend` (`org.freedesktop.NetworkManager` + `SecretAgent` D-Bus adaptor), `BluetoothBackend` (`org.bluez` `ObjectManager` + `Adapter1`/`Device1`/`Battery1`/`Agent1`), `PolkitHelper` (`org.freedesktop.PolicyKit1.Authority`), `SystemBackend`, and `SystemInfoProvider` (`org.novaos.Shell1`).
+- **Dependencies:** `NetworkManager` D-Bus (`org.freedesktop.NetworkManager`), `BlueZ` D-Bus (`org.bluez`), `Polkit` D-Bus (`org.freedesktop.PolicyKit1`), `UPower`, PipeWire/`pactl`, `kwin_wayland` output management.
+- **APIs:** Consumes system D-Bus APIs cleanly; registers `org.freedesktop.NetworkManager.SecretAgent` and `org.bluez.Agent1` interactively without persisting secrets in plaintext.
+- **Security Boundaries:** Never runs as `root`; system edits checked via Polkit and enforced by `NetworkManager`/`BlueZ` D-Bus policies; Wi-Fi passphrases are passed transiently to NetworkManager without plaintext config writes.
+- **Testing Strategy:** Isolated private `dbus-daemon` integration tests (`tst_wifi_bluetooth`) verifying scan/connect/auth failure/forget/SecretAgent/Bluetooth Agent1 passkey/multi-adapter/service recovery, plus offscreen QML checks.
 - **Implementation Milestones:** Phase 4 (Native Applications), Phase 5–6 (System Services & Security UI integration).
 
 #### 5.5.3 Nova Browser (`nova-browser`)

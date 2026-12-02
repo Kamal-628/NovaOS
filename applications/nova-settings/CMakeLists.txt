@@ -1,6 +1,14 @@
 qt_add_library(NovaSettingsLib STATIC
     src/SystemInfoProvider.cpp
     src/SystemInfoProvider.h
+    src/SystemBackend.cpp
+    src/SystemBackend.h
+    src/PolkitHelper.cpp
+    src/PolkitHelper.h
+    src/NetworkManagerBackend.cpp
+    src/NetworkManagerBackend.h
+    src/BluetoothBackend.cpp
+    src/BluetoothBackend.h
 )
 
 target_include_directories(NovaSettingsLib
@@ -11,6 +19,10 @@ target_include_directories(NovaSettingsLib
 target_link_libraries(NovaSettingsLib
     PUBLIC
         Qt6::Core
+        Qt6::Gui
+        Qt6::DBus
+        NovaKWinBridge
+        NovaAppKit
 )
 
 nova_apply_compiler_options(NovaSettingsLib)
@@ -23,18 +35,25 @@ qt_add_qml_module(nova-settings
     URI Nova.Settings
     VERSION 1.0
     RESOURCE_PREFIX /qt/qml
+    OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/qml/Nova/Settings"
     QML_FILES
         qml/Main.qml
+        qml/WifiSettingsPage.qml
+        qml/BluetoothSettingsPage.qml
 )
 
 target_link_libraries(nova-settings
     PRIVATE
         Qt6::Core
         Qt6::Gui
+        Qt6::DBus
         Qt6::Quick
         Qt6::QuickControls2
         NovaDesignSystem
         NovaDesignSystemplugin
+        NovaAppKit
+        NovaAppKitplugin
+        NovaKWinBridge
         NovaSettingsLib
 )
 

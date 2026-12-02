@@ -20,7 +20,8 @@ NovaGlassSurface {
         Text {
             visible: root.heading.length > 0
             text: root.heading
-            font.pixelSize: 14
+            font.family: NovaTheme.fontFamilySans
+            font.pixelSize: NovaTheme.scaled(14)
             font.weight: Font.DemiBold
             color: NovaTheme.textPrimary
         }
