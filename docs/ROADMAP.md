@@ -55,7 +55,7 @@
   - `nova-indexd` (Spotlight indexer + sandboxed extractors) wired to `nova-spotlight` and `nova-files`
   - `nova-performance` / `nova-perfd` + `nova-performance-daemon` (hardware CPU/memory/ZRAM/PSI/GPU/thermals & Polkit-gated PowerProfiles/`tuned` monitor over `org.novaos.Performance1` D-Bus) *(In development)*
   - `nova-vaultd` (`org.freedesktop.secrets` + Argon2id/XChaCha20-Poly1305) wired to `nova-vault`, `nova-browser`, and `nova-mail`
-  - `nova-updated` (offline `dnf5` + Btrfs pre/post snapshots + BLS rollback) wired to `nova-settings`
+  - `nova-updater` / `nova-updaterd` + `nova-updater-daemon` (DNF5 update/advisory/GPG-trust inspection, Btrfs layout/retention/rollback readiness, and Polkit-gated recovery plan over `org.novaos.Updater1`; unattended offline commits & BLS switching planned) *(In development)*
   - `nova-backupd` (automated Btrfs snapshots + encrypted external/network backups) wired to `nova-backup`
   - `nova-syncd` (`NovaDrop` mDNS/QUIC peer transfer + E2EE sync) wired to `nova-files` and `nova-notes`
 - **Independent Verification Gate:**

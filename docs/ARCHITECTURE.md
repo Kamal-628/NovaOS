@@ -260,15 +260,12 @@ These four `NovaKit` C++20/Qt 6/QML frontends serve as unprivileged UI clients o
 - **Testing Strategy:** Incremental index update tests, query latency benchmarks (<50ms on 100k files), malformed file extractor crash-isolation tests.
 - **Implementation Milestones:** Phase 5 (System Services).
 
-#### 5.6.2 `nova-updated` (Automatic Updates & Rollback Daemon)
-- **Purpose:** Stage and apply OS updates safely offline and manage Btrfs snapshot rollback.
-- **Technology:** Rust, `libdnf5` FFI / `dnf5` CLI wrapper, `btrfs-progs`, `zbus`, `polkit`.
-- **Internal Architecture:** System daemon checking signed DNF metadata on timer, staging downloads, scheduling `dnf5 offline` transactions, creating `@snapshots` pre/post snapshots, writing BLS rollback entries, and running `nova-healthcheck.service` post-boot verification.
-- **Dependencies:** `dnf5`, `btrfs-progs`, `systemd`, `polkit`.
-- **APIs:** `org.novaos.Updated1` (`CheckUpdates`, `StageUpdates`, `ScheduleRebootUpgrade`, `ListSnapshots`, `RollbackToSnapshot`).
-- **Security Boundaries:** Runs as `root` with minimal D-Bus surface; validates GPG signatures on all RPM repos; requires Polkit admin auth for manual rollback or policy changes; enforces Btrfs free-space thresholds.
-- **Testing Strategy:** QEMU/VM end-to-end upgrade + simulated boot failure -> automatic BLS rollback verification.
-- **Implementation Milestones:** Phase 5 (System Services), Phase 7 (Fedora Distribution).
+#### 5.6.2 `nova-updated` / Nova Update & Recovery Foundation (`nova-updater` + `nova-updater-daemon` + Rust `nova-updaterd`)
+- **Purpose:** Inspect software updates, RPM/GPG authenticity, Btrfs subvolume layouts, snapshot retention, and recovery/rollback readiness before transactional offline execution is enabled.
+- **Technology:** Rust `nova-updater` (`nova-updaterd`) consuming structured `dnf5` `--json` outputs (`repo info`, `check-upgrade`, `advisory list`, `history list`), `rpm`/`rpmkeys`, `findmnt`, and `btrfs-progs`; C++/QtDBus `nova-updater-daemon` exporting `org.novaos.Updater1` (`/org/novaos/Updater`) with `org.rpm.dnf.v0` (`dnf5daemon-server`) detection and `PolkitHelper` gating; unprivileged QML client `nova-updater`.
+- **Implemented vs. Planned Boundaries:** Read-only DNF5 update/advisory/history inspection, RPM OpenPGP key & signature checks (`rpmkeys -K`), Btrfs layout & booted-root identification, snapshot retention safety filtering (protecting active root, pinned, user-data `@home`, and sole working snapshots), and Polkit-gated rollback plan validation are implemented. Unattended root `dnf5 offline` execution, `@snapshots` atomic subvolume creation/switching, and BLS/GRUB rollback entry writes remain planned for Phase 5/7.
+- **Security Boundaries:** GUI never runs as root; signature verification cannot be disabled and unknown signing keys are never auto-trusted; invalid D-Bus arguments and non-`.rpm` / traversal paths are rejected; mutating actions require Polkit (`org.novaos.updater.*`).
+- **Testing Strategy:** `cargo test -p nova-updater` + `tst_updater` over an isolated private `dbus-daemon` (mock Polkit + `org.rpm.dnf.v0.Offline`), followed by future QEMU/VM upgrade + BLS rollback verification in Phase 7.
 
 #### 5.6.3 `nova-vaultd` (Secrets, Passwords & Key Management)
 - **Purpose:** Encrypted storage for passwords, TOTP, Wi-Fi/mail credentials, and `org.freedesktop.secrets`.

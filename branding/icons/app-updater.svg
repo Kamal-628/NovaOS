@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="updBg" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="55%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="updRing" x1="64" y1="26" x2="64" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#DBEAFE"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#updBg)"/>
+  <rect x="10" y="10" width="108" height="108" rx="26" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="2"/>
+  <path d="M90 64C90 78.3594 78.3594 90 64 90C49.6406 90 38 78.3594 38 64C38 52.3 45.7 42.4 56.3 39.1"
+        stroke="url(#updRing)" stroke-width="8" stroke-linecap="round"/>
+  <path d="M64 29L77 39L64 49V29Z" fill="url(#updRing)"/>
+  <path d="M55 65L62 72L75 56" stroke="#EFF6FF" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

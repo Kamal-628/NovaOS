@@ -67,6 +67,16 @@ nova_apply_compiler_options(tst_security_center)
 add_test(NAME tst_security_center COMMAND tst_security_center)
 set_tests_properties(tst_security_center PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+qt_add_executable(tst_updater tst_updater.cpp)
+target_link_libraries(tst_updater PRIVATE
+    Qt6::Test
+    Qt6::DBus
+    NovaUpdaterLib
+)
+nova_apply_compiler_options(tst_updater)
+add_test(NAME tst_updater COMMAND tst_updater)
+set_tests_properties(tst_updater PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 find_package(GTest QUIET)
 if(GTest_FOUND)
     add_executable(gtest_theme gtest_theme.cpp)

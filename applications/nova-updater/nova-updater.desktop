@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Update & Recovery
+Comment=Inspect DNF5 updates, RPM OpenPGP repository trust, Btrfs snapshots, and recovery readiness
+Exec=nova-updater
+Icon=app-updater
+Categories=System;PackageManager;Settings;
+Keywords=update;dnf5;rpm;gpg;btrfs;snapshot;rollback;recovery;
+StartupNotify=true

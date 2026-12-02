@@ -62,6 +62,11 @@ Nova OS aims to provide defense-in-depth equivalent to modern desktop operating 
 - **Honest Failure & Permission Reporting:** Restricted kernel/audit paths (such as `/var/log/audit/audit.log`), disabled SELinux kernels, legacy BIOS/container environments without UEFI `efivarfs`, or unavailable `dnf5` metadata report explicit states (`Permission denied`, `Disabled`, `Unsupported`, `Unavailable`) and their exact detection sources instead of synthetic pass results or opaque scores.
 - **Polkit & Read-Only Separation:** `SecurityService` (`org.novaos.Security1`) exposes inspection data to unprivileged D-Bus clients and routes action-readiness checks (`PrepareSecurityAction`) through `nova::appkit::PolkitHelper` (`org.freedesktop.PolicyKit1.Authority`), keeping SELinux, `firewalld`, bootloader, and storage configuration read-only in this foundation release.
 
+### 3.8 Update & Recovery Integrity Safeguards (`nova-updaterd` & `nova-updater`)
+- **No Signature Bypass:** `nova-updaterd` and `UpdaterService` (`org.novaos.Updater1`) never disable `pkg_gpgcheck`, never auto-import unknown OpenPGP signing keys, and distinguish `Verified` (`digests signatures OK`), `MissingKey` (`NOKEY`), `Unsigned` (`digests OK` without signatures), and `InvalidSignature` honestly via `rpmkeys -K`.
+- **Snapshot & User Data Protection:** Btrfs snapshot layout inspection never assumes a single subvolume layout across installations, protects `@home`/`/home` user-data subvolumes, active booted snapshots, pinned snapshots, and the sole working system snapshot from retention pruning or rollback overwrite, and reports non-Btrfs/container layouts as `Unsupported`.
+- **Polkit & Input Validation:** Unprivileged GUI operates strictly over session D-Bus; invalid D-Bus action names, newline command-injection attempts, path traversal, and unauthorized Polkit calls are rejected before invoking worker or planning checks.
+
 ---
 
 ## 4. Vulnerability Reporting & Legal Compliance
