@@ -3,7 +3,6 @@ qt_add_library(NovaSettingsLib STATIC
     src/SystemInfoProvider.h
     src/SystemBackend.cpp
     src/SystemBackend.h
-    src/PolkitHelper.cpp
     src/PolkitHelper.h
     src/NetworkManagerBackend.cpp
     src/NetworkManagerBackend.h

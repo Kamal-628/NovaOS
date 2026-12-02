@@ -47,6 +47,16 @@ nova_apply_compiler_options(tst_wifi_bluetooth)
 add_test(NAME tst_wifi_bluetooth COMMAND tst_wifi_bluetooth)
 set_tests_properties(tst_wifi_bluetooth PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+qt_add_executable(tst_performance_center tst_performance_center.cpp)
+target_link_libraries(tst_performance_center PRIVATE
+    Qt6::Test
+    Qt6::DBus
+    NovaPerformanceLib
+)
+nova_apply_compiler_options(tst_performance_center)
+add_test(NAME tst_performance_center COMMAND tst_performance_center)
+set_tests_properties(tst_performance_center PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 find_package(GTest QUIET)
 if(GTest_FOUND)
     add_executable(gtest_theme gtest_theme.cpp)

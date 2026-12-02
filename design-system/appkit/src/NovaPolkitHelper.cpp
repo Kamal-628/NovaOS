@@ -1,4 +1,4 @@
-#include "PolkitHelper.h"
+#include "nova/appkit/NovaPolkitHelper.h"
 
 #include <QCoreApplication>
 #include <QDBusArgument>
@@ -6,7 +6,7 @@
 #include <QDBusMessage>
 #include <QDBusMetaType>
 
-namespace nova::settings::detail {
+namespace nova::appkit::detail {
 
 struct PolkitSubject {
     QString kind;
@@ -19,12 +19,12 @@ struct PolkitAuthResult {
     QMap<QString, QString> details;
 };
 
-}  // namespace nova::settings::detail
+}  // namespace nova::appkit::detail
 
-Q_DECLARE_METATYPE(nova::settings::detail::PolkitSubject)
-Q_DECLARE_METATYPE(nova::settings::detail::PolkitAuthResult)
+Q_DECLARE_METATYPE(nova::appkit::detail::PolkitSubject)
+Q_DECLARE_METATYPE(nova::appkit::detail::PolkitAuthResult)
 
-namespace nova::settings::detail {
+namespace nova::appkit::detail {
 
 QDBusArgument& operator<<(QDBusArgument& arg, const PolkitSubject& s) {
     arg.beginStructure();
@@ -54,9 +54,9 @@ const QDBusArgument& operator>>(const QDBusArgument& arg, PolkitAuthResult& r) {
     return arg;
 }
 
-}  // namespace nova::settings::detail
+}  // namespace nova::appkit::detail
 
-namespace nova::settings {
+namespace nova::appkit {
 
 namespace {
 void ensurePolkitMetaTypes() {
@@ -70,8 +70,8 @@ void ensurePolkitMetaTypes() {
 }
 }  // namespace
 
-PolkitHelper::PolkitHelper(const QDBusConnection& systemBus, QObject* parent)
-    : QObject(parent), m_bus(systemBus) {
+PolkitHelper::PolkitHelper(const QDBusConnection& bus, QObject* parent)
+    : QObject(parent), m_bus(bus) {
     ensurePolkitMetaTypes();
     refreshStatus();
 }
@@ -137,4 +137,4 @@ PolkitHelper::AuthResult PolkitHelper::checkAction(const QString& actionId, bool
     return AuthResult::Denied;
 }
 
-}  // namespace nova::settings
+}  // namespace nova::appkit

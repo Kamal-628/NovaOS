@@ -35,6 +35,7 @@ qt_add_resources(NovaDesignSystem "nova_branding_assets"
         ${CMAKE_SOURCE_DIR}/branding/icons/app-browser.svg
         ${CMAKE_SOURCE_DIR}/branding/icons/app-notes.svg
         ${CMAKE_SOURCE_DIR}/branding/icons/app-preview.svg
+        ${CMAKE_SOURCE_DIR}/branding/icons/app-performance.svg
         ${CMAKE_SOURCE_DIR}/branding/wallpapers/nova-aurora-dark.svg
         ${CMAKE_SOURCE_DIR}/branding/wallpapers/nova-aurora-light.svg
 )

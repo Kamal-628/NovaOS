@@ -52,6 +52,11 @@ Nova OS aims to provide defense-in-depth equivalent to modern desktop operating 
 - Release ISOs ship with detached GPG signatures and SHA-256 manifests.
 - CI build secrets and release signing keys are strictly segregated: automated PR CI never has access to release GPG keys.
 
+### 3.6 Performance Center & Hardware Telemetry (`nova-perfd` & `nova-performance`)
+- **Unprivileged Telemetry Collection:** `nova-perfd` collects user-readable `/proc` and `/sys` telemetry without setuid or root escalation. Restricted sensors such as Intel RAPL `energy_uj` (mode `0400 root:root` under kernel CVE-2020-8694 mitigations) explicitly report `PermissionDenied` in UI instead of probing or bypassing kernel restrictions.
+- **Polkit-Gated Power Profiles:** `PerformanceService` (`org.novaos.Performance1`) enforces `org.freedesktop.PolicyKit1.Authority` checks (`org.novaos.performance.set-profile`) before delegating profile changes to `power-profiles-daemon` or `tuned`, and rejects arbitrary CPU frequency overrides or thermal limit bypasses (`Custom` policy guardrail).
+- **Non-Destructive Memory Pressure Guidance:** High PSI memory pressure surfaces clear explanations and user recommendations without autonomously killing processes or writing sysctl kernel memory parameters.
+
 ---
 
 ## 4. Vulnerability Reporting & Legal Compliance

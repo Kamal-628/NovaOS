@@ -7,4 +7,5 @@ members = [
     "nova-backup",
     "nova-ai",
     "nova-sync",
+    "nova-performance",
 ]

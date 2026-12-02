@@ -8,9 +8,11 @@ qt_add_qml_module(NovaAppKit
     SOURCES
         include/nova/appkit/NovaApplication.h
         include/nova/appkit/NovaNotificationClient.h
+        include/nova/appkit/NovaPolkitHelper.h
         include/nova/appkit/NovaPreferences.h
         src/NovaApplication.cpp
         src/NovaNotificationClient.cpp
+        src/NovaPolkitHelper.cpp
         src/NovaPreferences.cpp
     QML_FILES
         qml/NovaAppWindow.qml

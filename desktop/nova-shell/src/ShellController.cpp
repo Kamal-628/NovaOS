@@ -227,6 +227,8 @@ void ShellController::activateApplication(const QString& appId) {
         program = resolveNovaBinary(QStringLiteral("nova-terminal"));
     } else if (appId == QStringLiteral("nova-preview") || program == QLatin1String("nova-preview")) {
         program = resolveNovaBinary(QStringLiteral("nova-preview"));
+    } else if (appId == QStringLiteral("nova-performance") || program == QLatin1String("nova-performance")) {
+        program = resolveNovaBinary(QStringLiteral("nova-performance"));
     } else if (!program.isEmpty() && !QFileInfo(program).isAbsolute()) {
         const QString resolved = resolveNovaBinary(program);
         if (!resolved.isEmpty()) {

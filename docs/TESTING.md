@@ -15,9 +15,10 @@
 ## 2. Test Pyramid by Component Layer
 
 ### 2.1 `NovaKit` / `NovaAppKit` & Native Applications (C++20 / Qt 6 / QML)
-- **Unit & Integration Tests (`tst_app_ecosystem`, `tst_wifi_bluetooth`):**
+- **Unit & Integration Tests (`tst_app_ecosystem`, `tst_wifi_bluetooth`, `tst_performance_center`):**
   - `tst_app_ecosystem` verifies `NovaPreferences`, `NovaNotificationClient`, `SystemBackend` probes, `FinderController` file ops/trash, multi-tab real `/bin/sh` PTY execution/isolation/resize/alternate-screen cleanup, and `PreviewController` image/text/PDF/unsupported formats.
   - `tst_wifi_bluetooth` launches an isolated private `dbus-daemon` running mock `org.freedesktop.NetworkManager`, `org.freedesktop.PolicyKit1.Authority`, and `org.bluez` services to verify Wi-Fi radio control, scanning, open/WPA2/hidden connections, auth errors, saved profile auto-join/forget, `SecretAgent` interactive challenges, Bluetooth discovery, `Agent1` passkey confirmation (`482910`), battery/RSSI metadata, multi-adapter switching, Polkit denial handling, and D-Bus service stop/restart recovery (explicitly distinct from physical RF hardware validation).
+  - `tst_performance_center` + `cargo test -p nova-performance` verify `/proc/stat` CPU delta math, `/proc/meminfo` + ZRAM + PSI pressure parsing, thermal & RAPL permission/missing sensor handling, NVIDIA/Intel/AMD DRM GPU discovery, power-daemon conflict detection, Polkit denial gating on `org.novaos.Performance1.SetProfile`, invalid/`Custom` profile rejection, and live `PerformanceClient` D-Bus synchronization over an isolated private `dbus-daemon`.
 - **QML Component & Visual Tests (`nova_qml_tests` / `QtQuickTest`):** Component rendering, `NovaAppKit` (`NovaAppWindow`, `NovaToolbar`, `NovaConfirmDialog`), keyboard navigation, and Light/Dark theme transitions.
 - **Parser Fuzzing (`libFuzzer`):** Targeted fuzzing of Quick Look previewers and archive/image/PDF decoders inside Bubblewrap (planned).
 

@@ -236,6 +236,11 @@ These four `NovaKit` C++20/Qt 6/QML frontends serve as unprivileged UI clients o
 - **`nova-security`:** Firewall (`firewalld`), SELinux status, FDE/TPM2 health, and XDG Portal permission manager over `org.novaos.Sandbox1` and `org.novaos.Security1` (Phase 6).
 - **`nova-assistant`:** Conversational AI overlay and action-confirmation UI over `org.novaos.AI1` and `ai.sock` (Phase 6).
 
+#### 5.5.7 Nova Performance Center (`nova-performance` + `nova-performance-daemon` + Rust `nova-perfd`)
+- **Purpose:** Real-time CPU, per-core frequency/utilization, thermal sensor, memory/swap/ZRAM/PSI pressure, disk I/O, multi-GPU telemetry (Intel `i915`/`AMD`/`NVIDIA`), hybrid offload detection, and safe performance-profile management.
+- **Technology:** Rust `nova-performance` (`nova-perfd`) worker collecting `/proc/*`, `/sys/*`, and vendor telemetry; C++/QtDBus `nova-performance-daemon` exporting `org.novaos.Performance1` (`/org/novaos/Performance`) with Polkit (`org.freedesktop.PolicyKit1.Authority`) gating; unprivileged C++20/Qt 6/QML GUI (`nova-performance`).
+- **Security Boundaries:** GUI never parses `/proc`/`/sys` directly or runs as `root`. Profile mutations require `org.novaos.performance.set-profile` Polkit check, reject arbitrary CPU frequency/thermal limit bypasses (`Custom` read-only policy), and report kernel RAPL `PermissionDenied` states honestly without privilege escalation.
+
 ---
 
 ### 5.6 Privileged & Background System Services (Rust Daemons)

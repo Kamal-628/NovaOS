@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Nova Performance Center
+Comment=Hardware-aware CPU, Memory, GPU, Thermal, and Power Profile monitor for Nova OS
+Exec=nova-performance
+Icon=app-performance
+Categories=System;Monitor;Utility;
+Terminal=false
+StartupNotify=true

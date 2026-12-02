@@ -15,6 +15,10 @@ name = "nova-network"
 version = "0.1.0"
 
 [[package]]
+name = "nova-performance"
+version = "0.1.0"
+
+[[package]]
 name = "nova-security"
 version = "0.1.0"
 

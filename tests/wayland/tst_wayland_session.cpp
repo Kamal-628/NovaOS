@@ -22,12 +22,12 @@ private slots:
         QVERIFY(runtimeDir.isValid());
         qputenv("XDG_RUNTIME_DIR", runtimeDir.path().toUtf8());
 
+        nova::compositor::NovaWaylandServer server;
         QQuickWindow hostWindow;
         hostWindow.resize(1280, 800);
         hostWindow.show();
         QVERIFY(QTest::qWaitForWindowExposed(&hostWindow));
 
-        nova::compositor::NovaWaylandServer server;
         const QString sockName = QStringLiteral("nova-test-wayland");
         QVERIFY(server.start(&hostWindow, sockName));
         QVERIFY(server.isRunning());
@@ -120,6 +120,9 @@ private slots:
         const int termId = wm->data(wm->index(0), nova::compositor::WaylandWindowModel::WindowIdRole).toInt();
         wm->closeWindow(termId);
         QTRY_COMPARE_WITH_TIMEOUT(wm->count(), 0, 5000);
+
+        hostWindow.close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
 };
 
