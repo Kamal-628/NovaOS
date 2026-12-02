@@ -1,0 +1,79 @@
+# Nova OS — Build Architecture & Developer Guide
+
+> **Project Status:** Phase 1 (Architecture & Design System). No build targets, RPM specs, or Kickstart files exist in the repository yet. Commands below document the planned build pipeline specified in [ADR-0001](decisions/ADR-0001-distribution-foundation.md) and [ADR-0005](decisions/ADR-0005-iso-build-system.md).
+
+---
+
+## 1. Planned Repository Layout
+
+```text
+NovaOS/
+├── docs/                   # Architecture, ADRs, Roadmap, Security, Contributor guides
+├── design/                 # Nova Glass tokens, icons, fonts config, wallpapers
+├── libs/
+│   ├── novakit/            # C++20/Qt6/QML Design System (libnovakit + org.novaos.kit)
+│   └── nova-kwin-bridge/   # KWin C++ ABI isolation layer
+├── shell/                  # nova-shell (menubar, dock, launchpad, control center, spotlight UI)
+├── compositor/             # nova-kwin-plugins (glass, mission control, stage manager, gestures)
+├── apps/                   # Native C++20/Qt6 apps (files, quicklook, settings, browser, etc.)
+├── services/               # Rust system & session daemons (nova-indexd, nova-updated, etc.)
+├── installer/              # nova-installer (Qt6/QML) + storage/LUKS2/Btrfs helpers
+├── packaging/
+│   ├── rpm/                # RPM .spec files and mock configs
+│   └── flatpak/            # NovaHub manifests
+├── kickstart/              # Fedora Kickstart definitions (nova-live.ks)
+└── .github/workflows/      # GitHub Actions CI/CD pipelines
+```
+
+---
+
+## 2. Host Prerequisites (Fedora Build Workstation)
+
+For local development once Phase 1–2 code lands, developers will use Fedora `x86_64` (bare-metal, VM, or Fedora Toolbox/Podman container) with:
+- C++20/23 toolchain: `gcc-c++` / `clang`, `cmake`, `ninja-build`
+- Qt 6 & KWin dev headers: `qt6-qtbase-devel`, `qt6-qtdeclarative-devel`, `qt6-qtwayland-devel`, `qt6-qtsvg-devel`, `kwin-devel`, `wayland-protocols-devel`
+- Rust toolchain: `rust`, `cargo`, `clippy`, `rustfmt`
+- RPM & ISO tooling: `mock`, `rpmdevtools`, `createrepo_c`, `pykickstart`, `lorax`
+- Virtualization test tooling: `qemu-system-x86`, `edk2-ovmf`, `swtpm`
+
+> **Safety Rule:** Developers must never install unverified OS packages directly onto their host root filesystem or run experimental `nova-installer` disk commands outside isolated VMs/loopback images.
+
+---
+
+## 3. Planned Build Tiers
+
+### Tier A: Component Iteration (C++ / QML & Rust)
+1. **C++ / Qt 6 (`NovaKit`, `nova-shell`, `nova-kwin-plugins`, `apps/*`):**
+   - Configured via top-level or per-component `CMakePresets.json` using Ninja.
+   - Tested in-tree inside a nested `kwin_wayland --virtual` session without modifying the host desktop.
+2. **Rust Services (`services/*`):**
+   - Organized as a Cargo workspace (`Cargo.toml` at `services/`).
+   - Built with `cargo build` and verified against user-session mock D-Bus buses.
+
+### Tier B: Reproducible RPM Packaging (`mock`)
+1. Source tarballs (with vendored Rust crates via `cargo vendor` for offline builds) are packaged using `rpmbuild -bs` into SRPMs.
+2. `mock -r nova-x86_64 --rebuild <pkg>.src.rpm` compiles every package inside a clean, network-isolated Fedora chroot.
+3. Built RPMs are collected into a local staging directory and indexed with `createrepo_c` + GPG-signed (`repomd.xml.asc`).
+
+### Tier C: Live ISO Composition (Kickstart + Lorax)
+1. Validate Kickstart syntax:
+   `ksvalidator kickstart/nova-live.ks`
+2. Compose bootable `x86_64` Live ISO using Lorax (`livemedia-creator`):
+   - Consumes the Fedora base mirror + Nova OS staging DNF repository.
+   - Produces `NovaOS-<version>-x86_64.iso` (UEFI + BIOS hybrid) and `SHA256SUMS`.
+3. Verify ISO integrity in headless QEMU/KVM + OVMF before publishing artifacts.
+
+---
+
+## 4. Planned GitHub Actions CI/CD Architecture
+
+| Workflow | Trigger | Jobs |
+|---|---|---|
+| `ci-docs.yml` | PR / Push to `docs/**` | Markdown lint, broken internal link check, ADR numbering check |
+| `ci-desktop.yml` | PR / Push to `libs/`, `shell/`, `compositor/`, `apps/` | Fedora container CMake build, `clang-format` check, `ctest`, `QtQuickTest` under `xvfb`/`kwin_wayland --virtual` |
+| `ci-services.yml` | PR / Push to `services/` | `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` |
+| `ci-rpm.yml` | Tag / Nightly / Packaging PR | SRPM generation + `mock` RPM rebuild + `rpmlint` |
+| `ci-iso.yml` | Release Tag / Manual Dispatch | `ksvalidator`, Lorax ISO build (KVM-enabled self-hosted Fedora runner), QEMU/OVMF UEFI boot & installer smoke test |
+
+### CI Runner Constraint (Important Technical Risk)
+Standard GitHub-hosted Ubuntu runners may lack Fedora kernel/SELinux host features or `/dev/kvm` availability required for `livemedia-creator` and fast QEMU/KVM ISO verification. ISO builds and KVM boot tests will run on dedicated containerized/self-hosted Fedora KVM runners with ephemeral workspaces and strictly scoped signing secrets.

@@ -1,0 +1,367 @@
+# Nova OS — Master System Architecture
+
+> **Project Status:** Phase 1 (Architecture & Design System). No OS binaries, shell components, or applications have been implemented yet. This document defines the target architecture for Nova OS.
+
+## 1. Architectural Vision & Guiding Principles
+
+Nova OS is a complete, publicly downloadable `x86_64` Linux distribution derived from **Fedora Linux**, designed to deliver a cohesive, spatial, macOS Tahoe-inspired desktop experience using **100% original source code, branding, iconography, typography, and system services**.
+
+### Core Design Principles
+1. **Strict Privilege Separation:** Desktop applications and `nova-shell` never run as `root`. System mutations, cryptography, disk formatting, firewall updates, and package transactions are isolated in Rust system daemons behind Polkit and D-Bus.
+2. **Wayland-Native Compositing:** Zero legacy X11 desktop session. `kwin_wayland` manages DRM/KMS, input, fractional scaling, and XWayland fallback, while Nova KWin plugins and `nova-shell` provide the spatial UX.
+3. **Cohesive Native Ecosystem:** Every core app shares `NovaKit` (C++20/23 + Qt 6 + QML), global menu integration, Quick Look support, and system design tokens (*Nova Glass* materials).
+4. **Recoverable System State:** Offline `dnf5` transactions paired with pre/post Btrfs snapshots (`nova-updated`) allow deterministic rollback on boot failure or regression.
+5. **Legal & IP Cleanliness:** Zero copied Apple code, private frameworks, trademarks, fonts, or visual assets. Open-source typography (e.g., Inter, Plus Jakarta Sans, JetBrains Mono) and original Nova vector/shader assets are used throughout.
+
+---
+
+## 2. High-Level System Topology
+
+```
++-----------------------------------------------------------------------------+
+| User Session (Unprivileged)                                                 |
+|                                                                             |
+|  +---------------------------+   +---------------------------------------+  |
+|  | Native Applications       |   | Nova Desktop Shell (nova-shell)       |  |
+|  | (C++20 / Qt 6 / QML /     |   |  - Global Menu Bar (nova-menubar)     |  |
+|  |  NovaKit)                 |   |  - Animated Dock (nova-dock)          |  |
+|  |  Files, QuickLook,        |   |  - Launchpad (nova-launchpad)         |  |
+|  |  Browser, Mail, Calendar, |   |  - Control Center, Notifications,     |  |
+|  |  Notes, Photos, Music,    |   |    Widgets, Spotlight UI, OSD         |  |
+|  |  Video, Vault, Settings,  |   +-------------------+-------------------+  |
+|  |  Store, Assistant,        |                       |                      |
+|  |  Backup, Security         |                       | Wayland Protocols &  |
+|  +-------------+-------------+                       | DBusMenu             |
+|                |                                     v                      |
+|                | Wayland + xdg-shell +       +---------------------------+  |
+|                | org_kde_kwin_appmenu        | kwin_wayland Compositor   |  |
+|                +---------------------------->| + nova-kwin-plugins       |  |
+|                |                             | (Glass, Mission Control,  |  |
+|                |                             |  Stage Manager, Gestures, |  |
+|                |                             |  Hot Corners, Spaces)     |  |
+|                |                             +-------------+-------------+  |
+|                v                                           |                |
+|  +------------------------------------------------------+  |                |
+|  | Session Daemons & Portals (User Scope)               |  |                |
+|  | - xdg-desktop-portal-nova   - nova-indexd (Rust)     |  |                |
+|  | - nova-vaultd (Rust)        - nova-syncd (Rust)      |  |                |
+|  | - nova-aid (Rust)           - PipeWire / WirePlumber |  |                |
+|  +----------------------------+-------------------------+  |                |
++-------------------------------|----------------------------|----------------+
+                                | D-Bus + Polkit             | DRM/KMS + libinput
++-------------------------------v----------------------------v----------------+
+| System Services & Core OS (Privileged / Root / Isolated System Users)       |
+|  - systemd, udev, NetworkManager, BlueZ, firewalld, udisks2, UPower         |
+|  - nova-updated (Rust: dnf5 offline + Btrfs snapshot rollback)              |
+|  - nova-backupd (Rust: Btrfs snapshots + encrypted external/remote backup)  |
+|  - nova-sandboxd (Rust: Flatpak/bwrap/SELinux policy verification)          |
+|  - SELinux (targeted + Nova policy) | LUKS2 + TPM2 (cryptsetup)             |
+|  - Linux Kernel (Fedora x86_64) + Btrfs (@root, @home, @var_log, @snapshots)|
++-----------------------------------------------------------------------------+
+```
+
+---
+
+## 3. Application-to-System-Service Communication Architecture
+
+Desktop applications (`nova-*` and third-party Flatpak/RPM apps) **never** access privileged system hardware, `/etc`, package databases, or root filesystems directly. Communication follows four standardized channels:
+
+1. **D-Bus (`org.novaos.*` & `org.freedesktop.*`):**
+   - **Technology:** `zbus` (Rust daemons) and `QtDBus` (C++ applications and `nova-shell`).
+   - **System Bus (`org.novaos.Updated1`, `org.novaos.Backup1`, `org.novaos.Sandbox1`, `org.novaos.Security1`):** Used for OS updates, Btrfs snapshots, firewall state, and sandbox policy inspection. Every mutating method enforces **Polkit (`org.novaos.*.policy`)** authorization checks before execution.
+   - **Session Bus (`org.novaos.Shell1`, `org.novaos.Index1`, `org.novaos.Vault1`, `org.novaos.Sync1`, `org.novaos.AI1`):** Used for Spotlight queries, secret retrieval (`org.freedesktop.secrets`), notifications, Quick Look activation, and AI prompt brokering.
+2. **High-Throughput Unix Domain Sockets + `memfd`:**
+   - **Use Cases:** Streaming AI tokens from `nova-aid`, passing rendered Quick Look frame buffers/thumbnails between sandboxed preview workers and `nova-quicklook`, and `NovaDrop` local file payload transfers via `nova-syncd`.
+   - **Framing:** Length-prefixed CBOR or Protocol Buffers over `$XDG_RUNTIME_DIR/novaos/*.sock` with `SO_PEERCRED` peer PID/UID verification.
+3. **XDG Desktop Portals (`xdg-desktop-portal-nova`):**
+   - **Use Cases:** Mediates file open/save dialogs, screen/window capture (via PipeWire streams), global shortcuts, background execution, camera/microphone access, and URI opening for Flatpak and Bubblewrap-confined apps.
+4. **Wayland Protocols:**
+   - **Use Cases:** Surface placement, fractional scaling, input events, clipboard/drag-and-drop (`wl_data_device`), window management metadata, and global menu export (`org_kde_kwin_appmenu`).
+
+---
+
+## 4. Wayland & KWin Integration Strategy
+
+Nova OS uses upstream Fedora `kwin_wayland` as its Wayland compositor (see [ADR-0002](decisions/ADR-0002-desktop-architecture.md)), avoiding `plasmashell` completely.
+
+### 4.1 Protocol & Plugin Stack
+
+| Concern | Mechanism / Protocol | Owner |
+|---|---|---|
+| Shell Panel / Dock / Popover Layering | `wlr-layer-shell-unstable-v1` & `org_kde_plasma_shell` | `nova-shell` + `kwin_wayland` |
+| Global Menu Export | `org_kde_kwin_appmenu` + `com.canonical.dbusmenu` | `NovaKit` / Qt6 + `nova-menubar` |
+| Window Tracking & Activation | `org_kde_plasma_window_management` + `xdg-activation-v1` | `nova-dock` + `nova-kwin-bridge` |
+| Real-time Glass Blur & Specular Borders | Custom KWin C++ OpenGL/Vulkan Effect (`nova-effect-glass`) | `nova-kwin-plugins` |
+| Mission Control & Virtual Desktops | Custom KWin Effect (`nova-effect-missioncontrol`) + KWin `VirtualDesktopManager` D-Bus | `nova-kwin-plugins` |
+| Stage Manager | Custom KWin Script/Effect (`nova-effect-stagemanager`) maintaining active window group + left thumbnail rail | `nova-kwin-plugins` |
+| Hot Corners | KWin screen-edge/corner trigger (`org.kde.kwin.ScreenEdge`) -> D-Bus signal to `nova-shell` | `nova-kwin-plugins` |
+| Trackpad Gestures | `libinput` multi-touch events routed inside KWin `InputRedirection` -> `nova-gestures` plugin | `nova-kwin-plugins` |
+| Multi-Monitor Management | KWin `OutputManagement` / `kde-output-management-v2` + `kscreen`-compatible D-Bus adapter | `nova-settings` + `nova-osd` |
+
+### 4.2 KWin ABI Isolation (`nova-kwin-bridge`)
+Because `libkwin` C++ headers can break across KDE Plasma 6 releases, all direct `KWin::Effect` and `KWin::Workspace` calls live inside a single isolated library (`nova-kwin-bridge`) with automated CI builds against Fedora Rawhide/Branched KWin packages.
+
+---
+
+## 5. Detailed Component Architecture
+
+### 5.1 Distribution & Core System Layer
+- **Purpose:** Provide a secure, maintainable `x86_64` Linux base with hardware enablement, audio, networking, encryption, and atomic-like rollback support.
+- **Technology:** Fedora Linux (`x86_64`), Linux kernel, `systemd`, `Btrfs`, `LUKS2`, `SELinux`, `PipeWire`, `NetworkManager`, `BlueZ`, `firewalld`.
+- **Internal Architecture:** Standard FHS layout on a Btrfs volume containing `@root` (`/`), `@home` (`/home`), `@var_log` (`/var/log`), and `@snapshots` (`/.snapshots`) subvolumes inside a LUKS2 encrypted container (optional on dual-boot/VM installs).
+- **Dependencies:** Upstream Fedora base packages, `dracut`, `grub2`/`systemd-boot`, `cryptsetup`, `btrfs-progs`.
+- **APIs:** `systemd` D-Bus APIs, `NetworkManager` D-Bus, `BlueZ` D-Bus, `UPower`, `udisks2`, `firewalld` D-Bus.
+- **Security Boundaries:** SELinux enforcing mode (`targeted` + `nova-selinux` policies); kernel lockdown/integrity checks where Secure Boot is enabled; strict UID separation.
+- **Testing Strategy:** `dracut` initramfs boot tests, LUKS2 unlock + Btrfs subvolume mount verification in QEMU/OVMF.
+- **Implementation Milestones:** Phase 7 (Fedora Distribution), Phase 8 (Installer & ISO).
+
+---
+
+### 5.2 Compositor & Window Management Plugins (`nova-kwin-plugins`)
+- **Purpose:** Deliver Mission Control, Stage Manager, Virtual Desktops, Hot Corners, Trackpad Gestures, Multi-monitor behavior, and Nova Glass compositing shaders.
+- **Technology:** C++20, `libkwin`, Qt 6, OpenGL ES / GLSL shaders, QML scene items.
+- **Internal Architecture:** Modular KWin C++ plugin bundle containing:
+  - `nova-kwin-bridge` (ABI wrapper)
+  - `nova-effect-glass` (Kawase dual-pass blur + adaptive contrast tint + 1px specular border)
+  - `nova-effect-missioncontrol` (live scaled window thumbnails + top Virtual Desktop space bar)
+  - `nova-effect-stagemanager` (active window set + auto-grouped background app thumbnails on left edge)
+  - `nova-effect-hotcorners` & `nova-gestures` (3/4-finger swipe/pinch curves mapped 1:1 to animation progress)
+- **Dependencies:** `kwin-wayland`, `kwin-devel`, `qt6-qtbase`, `libinput`, `wayland-protocols`.
+- **APIs:** `org.novaos.Compositor1` D-Bus service (trigger Mission Control, toggle Stage Manager, configure Hot Corners, query active space), KWin Window Management Wayland protocol.
+- **Security Boundaries:** Runs inside `kwin_wayland` user session; cannot read arbitrary application memory; screen capture gated via `xdg-desktop-portal-nova` user consent.
+- **Testing Strategy:** Headless `kwin_wayland --virtual` compositor integration tests simulating window open/minimize/space switch/gesture events, plus shader frame-time benchmarks.
+- **Implementation Milestones:** Phase 3 (Window Management and Desktop Integration).
+
+---
+
+### 5.3 Nova Desktop Shell (`nova-shell`)
+- **Purpose:** Provide the primary desktop user interface: Global Menu Bar, Animated Dock, Launchpad, Control Center, Notification Center, Desktop Widgets, Spotlight UI, and OSD overlays.
+- **Technology:** C++20, Qt 6 (`QtQuick`, `QtWaylandClient`, `QtDBus`), QML, `NovaKit`.
+- **Internal Architecture:** Coordinated multi-surface Wayland shell process (with watchdogs and modular QML roots per shell region):
+  - **Global Menu Bar (`nova-menubar`):** Top 28–32dp translucent bar hosting Nova system menu, active app title + `DBusMenu` tree, and right-aligned status items (Wi-Fi, Bluetooth, Battery, Sound, Focus, Control Center, Spotlight, Date/Time).
+  - **Animated Dock (`nova-dock`):** Bottom/side floating glass dock with spring-physics cursor magnification, pinned/running app separation, minimized window live thumbnails, file/folder Stacks, and bounce/badge notifications.
+  - **Launchpad (`nova-launchpad`):** Fullscreen blurred overlay displaying `.desktop` applications in customizable pages and folders.
+  - **Control Center (`nova-controlcenter`):** Modular grid popover controlling Wi-Fi, Bluetooth, `NovaDrop`, Display brightness/Night Shift, Volume/Output device, Focus modes, and MPRIS Now Playing.
+  - **Notification Center & Widgets (`nova-notifications`):** Slide-over right-hand drawer showing grouped notifications (via `org.freedesktop.Notifications`) + interactive desktop/drawer QML widget host (Calendar, Weather, System Stats, Notes, Music).
+  - **Spotlight UI (`nova-spotlight`):** Instant `Meta+Space` floating search bar querying `nova-indexd` (apps, files, settings, calculator, currency/unit conversions, quick actions, and optional web/AI handoff).
+- **Dependencies:** `NovaKit`, `kwin-wayland`, `NetworkManagerQt` / D-Bus, `BlueZ`, `PipeWire`/`WirePlumber`, `UPower`, `nova-indexd`.
+- **APIs:** `org.freedesktop.Notifications`, `org.mpris.MediaPlayer2`, `com.canonical.dbusmenu`, `org.novaos.Shell1` D-Bus.
+- **Security Boundaries:** Runs unprivileged in user session; widgets execute in restricted QML contexts without arbitrary shell command execution unless explicitly declared by signed RPM/system widgets.
+- **Testing Strategy:** QML `QtQuickTest` component tests, `kwin_wayland --virtual` UI layout & multi-DPI scaling tests, D-Bus mock daemon tests for Control Center and Spotlight.
+- **Implementation Milestones:** Phase 2 (Desktop Shell), Phase 3 (Compositor integration).
+
+---
+
+### 5.4 Design System & SDK (`NovaKit`)
+- **Purpose:** Guarantee visual consistency, accessibility, and global menu/Quick Look integration across all native applications.
+- **Technology:** C++20/23 shared library (`libnovakit.so`) + QML module (`org.novaos.kit`).
+- **Internal Architecture:**
+  - `NovaTheme`: Adaptive Light/Dark/High-Contrast tokens, Nova Glass material presets, open-source font pairing (Inter / Plus Jakarta Sans / JetBrains Mono).
+  - `NovaWindow`: Unified titlebar/toolbar chrome, traffic-light window controls (close/minimize/zoom), automatic global menu export (`DBusMenu`), sheet/popover primitives.
+  - `NovaControls`: Buttons, split views, sidebars, search fields, tables, context menus, AT-SPI2 accessibility labels.
+- **Dependencies:** `qt6-qtbase`, `qt6-qtdeclarative`, `qt6-qtsvg`, `qt6-qtwayland`.
+- **APIs:** Public C++ headers (`<NovaKit/...>`) and QML imports (`import org.novaos.kit 1.0`).
+- **Security Boundaries:** Pure unprivileged UI library; validates icon/theme paths against traversal.
+- **Testing Strategy:** Visual snapshot regression tests (QML offscreen rendering), accessibility tree verification, and API/ABI header stability checks.
+- **Implementation Milestones:** Phase 1 (Architecture & Design System), Phase 2 (Shell adoption).
+
+---
+
+### 5.5 Native Application Ecosystem
+All native apps share **C++20 + Qt 6 + QML + `NovaKit`**, export `DBusMenu` to `nova-menubar`, and run unprivileged in the user session.
+
+#### 5.5.1 Nova Files (`nova-files`) & Quick Look (`nova-quicklook`)
+- **Purpose:** Spatial file manager (Finder equivalent) and instant spacebar file previewer.
+- **Technology:** C++20, Qt 6, QML, `NovaKit`, KIO or custom async VFS workers (SMB, SFTP, MTP, WebDAV), `Poppler`/`QtPdf`, `QtMultimedia`, `libarchive`, `SyntaxHighlighting`.
+- **Internal Architecture:**
+  - `nova-files`: Column (Miller columns), Icon, List, and Gallery views; sidebar (Favorites, Tags, Locations, Network, `NovaDrop`); batch rename; integrated archive/ISO mount; `nova-indexd` search bar.
+  - `nova-quicklook`: Lightweight IPC-triggered floating glass window. Untrusted file parsing (PDF, video, Office/Markdown, archives) runs inside **short-lived Bubblewrap (`bwrap`) worker processes** returning rendered frames via `memfd` to prevent parser exploits from compromising the user session.
+- **Dependencies:** `NovaKit`, `udisks2` (removable drives), `nova-indexd` (tags/search), `nova-syncd` (`NovaDrop`), `bubblewrap`.
+- **APIs:** `org.freedesktop.FileManager1`, `org.novaos.QuickLook1` (ShowPreview URI/fd).
+- **Security Boundaries:** `nova-quicklook` parser workers run with `--unshare-net`, read-only single-file bind mount, seccomp filter, and no `$HOME` write access.
+- **Testing Strategy:** VFS unit tests, malicious/malformed file fuzzing against Quick Look sandboxed workers, UI column navigation tests.
+- **Implementation Milestones:** Phase 4 (Native Applications).
+
+#### 5.5.2 Nova Settings (`nova-settings`)
+- **Purpose:** Unified system configuration center (Appearance, Displays/Multi-monitor, Trackpad & Gestures, Network, Bluetooth, Sound, Notifications, Focus, Users, Privacy & Security, Updates, Backup, AI & Spotlight).
+- **Technology:** C++20, Qt 6, QML, `NovaKit`.
+- **Internal Architecture:** Modular plugin-based settings pages (`INovaSettingsModule`) grouped into categorized sidebar panes; binds directly to D-Bus system/session daemons and triggers Polkit prompts only when modifying system-wide state.
+- **Dependencies:** `NetworkManager`, `BlueZ`, `UPower`, `kwin_wayland` output management, `nova-updated`, `nova-backupd`, `nova-security`, `nova-aid`, `polkit-qt6`.
+- **APIs:** Consumes system D-Bus APIs; exposes `org.novaos.Settings1` deep-linking (`novaos://settings/displays`).
+- **Security Boundaries:** Never runs as `root`; system edits gated by Polkit rules.
+- **Testing Strategy:** Mock D-Bus backend unit tests for every settings pane; multi-monitor layout serialization tests.
+- **Implementation Milestones:** Phase 4 (Native Applications), Phase 5–6 (System Services & Security UI integration).
+
+#### 5.5.3 Nova Browser (`nova-browser`)
+- **Purpose:** Fast, privacy-respecting native web browser integrated with Nova Vault autofill, Nova Glass tab bar, and Reader mode.
+- **Technology:** C++20, Qt 6, QML, `QtWebEngine` (Chromium engine packaged by Fedora).
+- **Internal Architecture:** Multi-profile browser shell (`WebEngineProfile`) with isolated tab processes, hardware video acceleration (VA-API), built-in content/tracker blocker (`QWebEngineUrlRequestInterceptor`), and `nova-vaultd` credential autofill bridge.
+- **Dependencies:** `qt6-qtwebengine`, `NovaKit`, `nova-vaultd`, `xdg-desktop-portal-nova`.
+- **APIs:** Internal QWebChannel bridge (strictly scoped to browser UI pages, never exposed to untrusted origins), `org.novaos.Vault1`.
+- **Security Boundaries:** Relies on Chromium's multi-process renderer sandbox + seccomp-bpf; zero Node.js/shell access from web content; strict origin isolation for autofill.
+- **Testing Strategy:** `QtWebEngine` smoke tests, content-blocker rule tests, autofill origin-matching security tests.
+- **Implementation Milestones:** Phase 4 (Native Applications).
+
+#### 5.5.4 Productivity & Media Suite (`nova-mail`, `nova-calendar`, `nova-notes`, `nova-photos`, `nova-music`, `nova-video`)
+- **Purpose:** Complete first-party personal information management (Mail, Calendar), knowledge capture (Notes), photo library (Photos), and media playback (Music, Video).
+- **Technology:** C++20, Qt 6, QML, `NovaKit`, SQLite (local stores), `libcurl`/Rust PIM sync worker (IMAP/SMTP/JMAP, CalDAV/CardDAV), `QtMultimedia` + `GStreamer`/`FFmpeg` (via PipeWire), `libraw`/`OpenImageIO` (Photos).
+- **Internal Architecture:**
+  - `nova-mail` & `nova-calendar`: Shared local SQLite cache + OAuth2/XOAUTH2 credential storage in `nova-vaultd`; background mail/calendar sync worker supporting standard IMAP/SMTP/JMAP/CalDAV servers.
+  - `nova-notes`: Markdown/rich-text CRDT-ready notes stored locally in `$XDG_DATA_HOME/novaos/notes` with optional `nova-syncd` E2EE replication.
+  - `nova-photos`: Non-destructive edit sidecars (JSON adjustment pipeline applied via GPU shaders), album organization, optional local on-device indexing via `nova-indexd`.
+  - `nova-music` & `nova-video`: Local library + PipeWire bit-perfect/spatial audio routing, MPRIS2 integration with Control Center, hardware-accelerated video decoding (VA-API/VDPAU).
+- **Dependencies:** `NovaKit`, `nova-vaultd`, `nova-syncd`, `PipeWire`, `GStreamer`, `SQLite`.
+- **APIs:** `org.mpris.MediaPlayer2`, `mailto:` / `webcal:` XDG URI handlers, `nova-indexd` metadata hooks.
+- **Security Boundaries:** `nova-mail` renders HTML emails inside sanitized/sandboxed `QtWebEngine` views with remote images blocked by default and JavaScript disabled.
+- **Testing Strategy:** Protocol parser unit tests (MIME/ICS), non-destructive image pipeline tests, media playback regression suite.
+- **Implementation Milestones:** Phase 4 (Native Applications).
+
+#### 5.5.5 Nova Store (`nova-store`)
+- **Purpose:** Unified graphical application marketplace for curated system RPM packages and sandboxed third-party Flatpak applications.
+- **Technology:** C++20, Qt 6, QML, `NovaKit`, `libflatpak`, `libdnf5` / `PackageKit-Qt6`, `AppStreamQt`.
+- **Internal Architecture:** Dual-backend catalog aggregator merging AppStream metadata from `NovaHub`/Flathub (Flatpak) and curated Nova RPM groups; enforces pre-install sandbox permission previews (network, filesystem, devices) and background download progress.
+- **Dependencies:** `NovaKit`, `flatpak`, `PackageKit` / `libdnf5`, `appstream-qt6`, `polkit-qt6`.
+- **APIs:** `org.novaos.Store1` (deep-links `novapp://`), Flatpak D-Bus/libflatpak API, `org.novaos.Updated1` for OS update handoff.
+- **Security Boundaries:** Runs unprivileged; Flatpak user installs require no root; system RPM installs require Polkit authentication and GPG-verified repository metadata.
+- **Testing Strategy:** AppStream metadata parsing tests, mock Flatpak/DNF repo install/uninstall integration tests.
+- **Implementation Milestones:** Phase 4 (UI), Phase 7 (Public Repository integration).
+
+#### 5.5.6 Companion UIs (`nova-vault`, `nova-backup`, `nova-security`, `nova-assistant`)
+These four `NovaKit` C++20/Qt 6/QML frontends serve as unprivileged UI clients over the Rust system/session services detailed in Sections 5.6.3–5.6.7:
+- **`nova-vault`:** Password, passkey/TOTP, and secure note UI over `org.novaos.Vault1` (Phase 4/5).
+- **`nova-backup`:** Snapshot timeline and file restoration UI over `org.novaos.Backup1` (Phase 5).
+- **`nova-security`:** Firewall (`firewalld`), SELinux status, FDE/TPM2 health, and XDG Portal permission manager over `org.novaos.Sandbox1` and `org.novaos.Security1` (Phase 6).
+- **`nova-assistant`:** Conversational AI overlay and action-confirmation UI over `org.novaos.AI1` and `ai.sock` (Phase 6).
+
+---
+
+### 5.6 Privileged & Background System Services (Rust Daemons)
+
+#### 5.6.1 `nova-indexd` (Spotlight Search & Metadata Indexer)
+- **Purpose:** Power sub-50ms Spotlight search across apps, documents, mail, notes, settings, and metadata.
+- **Technology:** Rust, `tantivy` (or SQLite FTS5), `notify` (`inotify`/`fanotify`), `zbus`.
+- **Internal Architecture:** User-session daemon watching `$HOME` (respecting `.novaignore` and excluded system/cache dirs), extracting text via sandboxed extractor workers, and building an encrypted/user-private local index under `$XDG_CACHE_HOME/novaos/index`.
+- **Dependencies:** `zbus`, `tantivy`/`rusqlite`, `bubblewrap` (for untrusted PDF/Doc extractors).
+- **APIs:** `org.novaos.Index1` (`Query`, `ReindexPath`, `SetExcludedPaths`).
+- **Security Boundaries:** Runs unprivileged as the user; never indexes other users' directories; respects filesystem permissions; extractor subprocesses run network-disabled in `bwrap`.
+- **Testing Strategy:** Incremental index update tests, query latency benchmarks (<50ms on 100k files), malformed file extractor crash-isolation tests.
+- **Implementation Milestones:** Phase 5 (System Services).
+
+#### 5.6.2 `nova-updated` (Automatic Updates & Rollback Daemon)
+- **Purpose:** Stage and apply OS updates safely offline and manage Btrfs snapshot rollback.
+- **Technology:** Rust, `libdnf5` FFI / `dnf5` CLI wrapper, `btrfs-progs`, `zbus`, `polkit`.
+- **Internal Architecture:** System daemon checking signed DNF metadata on timer, staging downloads, scheduling `dnf5 offline` transactions, creating `@snapshots` pre/post snapshots, writing BLS rollback entries, and running `nova-healthcheck.service` post-boot verification.
+- **Dependencies:** `dnf5`, `btrfs-progs`, `systemd`, `polkit`.
+- **APIs:** `org.novaos.Updated1` (`CheckUpdates`, `StageUpdates`, `ScheduleRebootUpgrade`, `ListSnapshots`, `RollbackToSnapshot`).
+- **Security Boundaries:** Runs as `root` with minimal D-Bus surface; validates GPG signatures on all RPM repos; requires Polkit admin auth for manual rollback or policy changes; enforces Btrfs free-space thresholds.
+- **Testing Strategy:** QEMU/VM end-to-end upgrade + simulated boot failure -> automatic BLS rollback verification.
+- **Implementation Milestones:** Phase 5 (System Services), Phase 7 (Fedora Distribution).
+
+#### 5.6.3 `nova-vaultd` (Secrets, Passwords & Key Management)
+- **Purpose:** Encrypted storage for passwords, TOTP, Wi-Fi/mail credentials, and `org.freedesktop.secrets`.
+- **Technology:** Rust, `argon2`, `chacha20poly1305` (XChaCha20-Poly1305), `tss-esapi` (optional TPM2 binding), `zbus`.
+- **Internal Architecture:** Zeroizes key material in memory (`zeroize`), stores encrypted vault database in `$XDG_DATA_HOME/novaos/vault.db`, auto-locks on screen lock/idle, and optionally seals unlock keys to TPM2 PCRs or login PAM session.
+- **Dependencies:** `zbus`, `libtss2` (optional TPM2), PAM integration (`pam_novavault`).
+- **APIs:** `org.freedesktop.secrets` + `org.novaos.Vault1` (TOTP, password generation, browser autofill lookup scoped by confirmed app ID).
+- **Security Boundaries:** User-session isolation; explicit user confirmation required for cross-app secret export; cryptographic primitives audited using standard RustCrypto crates.
+- **Testing Strategy:** Cryptographic test vectors, auto-lock timeout tests, `org.freedesktop.secrets` compliance tests.
+- **Implementation Milestones:** Phase 5 (System Services).
+
+#### 5.6.4 `nova-backupd` (Backup & Recovery Service)
+- **Purpose:** Scheduled local hourly/daily Btrfs snapshots and encrypted incremental backups to external USB drives or user-configured SFTP/S3-compatible targets.
+- **Technology:** Rust, `btrfs-progs`, `age`/`chacha20poly1305` encryption (or `restic`/`borg` backend wrapper), `udisks2`, `zbus`.
+- **Internal Architecture:** System service coordinating local snapshot retention for `@home` and encrypted deduplicated backups when trusted external drives connect (`udev` / `udisks2` trigger).
+- **Dependencies:** `btrfs-progs`, `udisks2`, `polkit`, `zbus`.
+- **APIs:** `org.novaos.Backup1` (`StartBackup`, `ListRestorePoints`, `RestorePath`, `ConfigureTarget`).
+- **Security Boundaries:** Backup encryption keys stored in `nova-vaultd`; restores validate destination paths and preserve ownership/SELinux contexts.
+- **Testing Strategy:** Bit-rot/corruption detection tests, full restore integrity verification in VM.
+- **Implementation Milestones:** Phase 5 (System Services).
+
+#### 5.6.5 `nova-sandboxd` & `xdg-desktop-portal-nova` (Application Sandboxing)
+- **Purpose:** Enforce least-privilege sandboxing for third-party and untrusted native components.
+- **Technology:** Rust (`nova-sandboxd` policy engine + seccomp/bwrap profiles), C++/Qt 6 (`xdg-desktop-portal-nova`), Flatpak, Bubblewrap (`bwrap`), SELinux.
+- **Internal Architecture:** `xdg-desktop-portal-nova` renders native Nova Glass permission dialogs (File Picker, ScreenCast, Camera/Mic, Background Run); `nova-sandboxd` audits active Flatpak overrides and SELinux confinement states for `nova-security`.
+- **Dependencies:** `xdg-desktop-portal`, `flatpak`, `bubblewrap`, `libselinux`, `PipeWire`.
+- **APIs:** `org.freedesktop.impl.portal.*`, `org.novaos.Sandbox1`.
+- **Security Boundaries:** Portals verify peer Flatpak/cgroup app ID via `/proc/<pid>/root/.flatpak-info` or `pidfd`; apps cannot spoof another app's identity.
+- **Testing Strategy:** Portal permission denial/grant tests, sandbox escape regression checks (network/filesystem isolation).
+- **Implementation Milestones:** Phase 6 (Security & AI).
+
+#### 5.6.6 `nova-syncd` (Cross-Device Synchronization & `NovaDrop`)
+- **Purpose:** Synchronize Notes, Contacts, Calendar, Vault blobs (E2EE), clipboard handoff, and peer-to-peer local file transfers (`NovaDrop`).
+- **Technology:** Rust, `quinn` (QUIC + TLS 1.3 mutual auth), `mdns-sd`, `zbus`, CalDAV/CardDAV/WebDAV clients.
+- **Internal Architecture:** Dual-mode engine:
+  1. **Local LAN Mode (`NovaDrop` & Universal Clipboard):** Zero-server mDNS discovery + mutual-TLS QUIC transfer between paired devices running the Nova Companion protocol.
+  2. **Cloud/Self-Hosted Sync Mode:** E2EE encrypted blob sync against a user-configured WebDAV/S3/Nova Sync endpoint (no mandatory proprietary cloud lock-in).
+- **Dependencies:** `NetworkManager`, `nova-vaultd` (identity keys), `Avahi`/mDNS.
+- **APIs:** `org.novaos.Sync1` (`DiscoverPeers`, `SendDrop`, `TriggerSync`, `PairDevice`).
+- **Security Boundaries:** **External dependency boundary** — requires paired remote devices or user-configured sync servers. Transfers require explicit device pairing (QR/6-digit SAS verification) and per-transfer user acceptance.
+- **Testing Strategy:** Two-node loopback/container QUIC transfer & conflict-resolution tests; TLS certificate pinning tests.
+- **Implementation Milestones:** Phase 5 (System Services).
+
+#### 5.6.7 `nova-aid` (AI Desktop Assistant Runtime)
+- **Purpose:** Provide privacy-first, context-aware desktop assistance (summarization, Spotlight natural-language queries, system settings help, draft generation).
+- **Technology:** Rust daemon + Unix domain socket IPC; pluggable inference backends:
+  - **Local Inference Backend (Optional):** `llama.cpp` / Vulkan / CPU or ONNX Runtime running quantized open-weight models downloaded explicitly by the user.
+  - **Remote API Backend (Optional):** User-supplied API endpoint/key stored in `nova-vaultd`.
+- **Internal Architecture:** Strict **Broker Pattern** — `nova-aid` holds no root privileges and can only invoke declared, user-approved desktop actions (e.g., "open display settings", "summarize selected text") via explicit confirmation cards in `nova-assistant`.
+- **Dependencies:** `nova-vaultd` (API keys), `nova-indexd` (optional RAG if user opts in), Vulkan/ROCm/CPU runtime (for local models).
+- **APIs:** `org.novaos.AI1` D-Bus + `$XDG_RUNTIME_DIR/novaos/ai.sock` token stream.
+- **Security Boundaries:** Disabled or unconfigured by default until user opt-in; prompt-injection defense (model outputs cannot directly execute shell commands or mutate system settings without explicit UI click-confirm).
+- **Testing Strategy:** Mock LLM backend integration tests, prompt-injection action-gate unit tests, memory/VRAM limit tests.
+- **Implementation Milestones:** Phase 6 (Security & AI).
+
+---
+
+### 5.7 Installer, Live ISO & Public Repositories
+- **Purpose:** Package Nova OS into public RPM/Flatpak repositories and produce a bootable UEFI/BIOS Live ISO with a modern graphical installer (`nova-installer`).
+- **Technology:** `mock`, `dnf5`/`createrepo_c`, Fedora Kickstart (`*.ks`), `lorax` (`livemedia-creator`), `nova-installer` (C++20 + Qt 6 + QML + `NovaKit` + `udisks2`/`cryptsetup`/`btrfs-progs`), GitHub Actions + QEMU/OVMF.
+- **Internal Architecture:** See [ADR-0005](decisions/ADR-0005-iso-build-system.md). `nova-installer` drives storage partitioning, LUKS2 encryption, Btrfs subvolume creation, rootfs deployment, and bootloader setup, followed by first-boot *Nova Setup Assistant* OOBE.
+- **Dependencies:** `mock`, `lorax`, `pykickstart`, `udisks2`, `cryptsetup`, `btrfs-progs`, `grub2-efi-x64`, `shim-x64`.
+- **APIs:** `udisks2` D-Bus API, `systemd-cryptenroll`, `org.novaos.Installer1` internal storage worker socket/D-Bus interface (Polkit/live-root authenticated).
+- **Security Boundaries:** All RPMs, repodata (`repomd.xml.asc`), and release ISOs signed with offline/HSM-backed GPG release keys; `nova-installer` authenticates disk destruction actions in live environment and generates unique per-install LUKS2 volume keys and SSH/machine-id entropy.
+- **Testing Strategy:** Kickstart syntax validation, `mock` reproducible package builds, automated QEMU/OVMF UEFI boot + automated install-to-virtual-disk smoke test.
+- **Implementation Milestones:** Phase 7 (Fedora Distribution), Phase 8 (Installer & ISO), Phase 9 (Testing & Public Beta), Phase 10 (Stable Public Release).
+
+---
+
+## 6. Independence vs. External Dependency Classification
+
+To maintain accurate project scoping and prevent false readiness claims, features are separated into **Independently Implementable** vs. **External Hardware / Service / Protocol Dependent**:
+
+### 6.1 Independently Implementable (Self-Contained Software)
+Can be developed, unit-tested, and verified in standard Linux/VM CI environments:
+- `NovaKit` design system, themes, icons, and branding
+- `nova-shell` (Global Menu Bar, Dock, Launchpad, Notification Center, Spotlight UI, OSD)
+- KWin plugins for Mission Control, Stage Manager, Virtual Desktops, Hot Corners, and Nova Glass shaders (testable in headless `kwin_wayland --virtual`)
+- Native apps: Files, Quick Look, Notes, Vault, Settings framework, Video/Music playback (local files), Security Dashboard UI
+- Local services: `nova-indexd`, `nova-vaultd`, `nova-updated` (against local test RPM repos), `nova-backupd` (local Btrfs/loopback targets), `nova-sandboxd` / `xdg-desktop-portal-nova`
+- Kickstart + Lorax ISO composition & QEMU virtualized boot/install verification
+
+### 6.2 Dependent on External Hardware, Services, or Upstream Protocols
+Require physical hardware, external servers, or third-party ecosystems for full functionality:
+- **Trackpad Gestures:** Dependent on physical Precision/libinput multi-touch hardware (synthetic `libinput` replay covers CI, but ergonomic tuning requires real laptops).
+- **Multi-Monitor Management:** Dependent on physical GPU outputs (DisplayPort/HDMI/USB-C MST, HiDPI mixed-DPI panels, variable refresh rate).
+- **Hardware FDE & TPM2 Unlock:** Dependent on physical TPM 2.0 chips and UEFI firmware (`swtpm` covers CI simulation).
+- **GPU-Accelerated Glass Shaders & Video Decode:** Dependent on AMD/Intel/NVIDIA kernel DRM + Mesa/proprietary drivers.
+- **Mail & Calendar:** Dependent on external IMAP/SMTP/JMAP/CalDAV/CardDAV mail & calendar providers.
+- **Browser Web Compatibility:** Dependent on upstream `qt6-qtwebengine` (Chromium) updates and external websites.
+- **AI Desktop Assistant:** Dependent on user-downloaded local model weights + sufficient RAM/GPU/NPU, or external LLM API providers.
+- **Cross-Device Synchronization & `NovaDrop`:** Dependent on paired peer devices (Nova Companion apps/other Nova OS hosts) or external WebDAV/sync servers.
+- **Application Marketplace (`Nova Store`) & Public Repos:** Dependent on hosted CDN/mirror infrastructure, GPG signing infrastructure, and upstream Fedora/Flathub mirrors.
+- **UEFI Secure Boot Out-of-the-Box:** Dependent on Fedora `shim` / Microsoft third-party UEFI CA signing chain for modified kernels or MOK enrollment.
+
+---
+
+## 7. Technical Risks & Unresolved Decisions
+
+The following high-priority risks and open architectural decisions must be resolved in Phases 1–3 before locking downstream implementations:
+
+1. **KWin C++ Plugin ABI Stability (`nova-kwin-bridge`):** `libkwin` internal headers shift across KDE Plasma 6.x releases; requires automated Fedora Rawhide/Branched build checks and minimizing direct `libkwin` surface area in favor of Wayland/D-Bus protocols.
+2. **Global Menu Coverage for Non-Qt Applications:** GTK4, Electron, and Flatpak apps vary in `DBusMenu` support; `nova-menubar` must provide graceful fallback behavior and consistent shortcut routing.
+3. **KVM/Fedora Runner Availability for Lorax ISO CI:** Standard GitHub-hosted runners may lack nested `/dev/kvm` or Fedora host kernels for `livemedia-creator`; self-hosted KVM-capable Fedora runners vs. containerized `--no-virt` builds remain an infrastructure decision for Phase 7–8.
+4. **Bootloader Choice (GRUB2 BLS vs. `systemd-boot`):** Fedora `x86_64` defaults to GRUB2 + BLS with `shimx64.efi` Secure Boot compatibility, whereas `systemd-boot` simplifies BLS snapshot selection; final bootloader decision requires an ADR before Phase 8.
+5. **Installer Storage Backend (`blivet` vs. Custom Rust/D-Bus Worker):** Reusing Fedora's battle-tested `python3-blivet` library vs. writing a minimal Rust `parted`/`cryptsetup`/`btrfs` worker for `nova-installer` remains open until Phase 8 prototyping.
+6. **NVIDIA Proprietary Driver & Wayland Glass Shaders:** Ensuring smooth `nova-effect-glass` rendering and suspend/resume stability across Intel/AMD Mesa and optional user-installed NVIDIA drivers.
+7. **`QtWebEngine` Security Maintenance Cadence:** `nova-browser` relies on Fedora's `qt6-qtwebengine` package cadence; timely security backports must be verified in Phase 7/9.
+8. **Cross-Device Sync Protocol Scope (`nova-syncd`):** Defining whether mobile/non-Linux companion sync targets open standards only (CalDAV/CardDAV/WebDAV + local LAN `NovaDrop`) or dedicated companion apps in future releases.
