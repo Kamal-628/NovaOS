@@ -67,6 +67,11 @@ Nova OS aims to provide defense-in-depth equivalent to modern desktop operating 
 - **Snapshot & User Data Protection:** Btrfs snapshot layout inspection never assumes a single subvolume layout across installations, protects `@home`/`/home` user-data subvolumes, active booted snapshots, pinned snapshots, and the sole working system snapshot from retention pruning or rollback overwrite, and reports non-Btrfs/container layouts as `Unsupported`.
 - **Polkit & Input Validation:** Unprivileged GUI operates strictly over session D-Bus; invalid D-Bus action names, newline command-injection attempts, path traversal, and unauthorized Polkit calls are rejected before invoking worker or planning checks.
 
+### 3.9 Backup & Restore Cryptographic & Containment Controls (`nova-backupd` & `nova-backup`)
+- **Authenticated Encryption:** Encrypted backups use OpenSSL `libcrypto` (`PBKDF2-HMAC-SHA256` at `600,000` iterations with 16-byte `RAND_bytes` salts and `AES-256-GCM` 1 MiB chunked AEAD containers `NVBK1` + encrypted `manifest.enc` with AAD chunk/manifest binding). Passphrases are scrubbed from key buffers on drop, accepted via D-Bus/stdin memory or optional `secret-tool` Secret Service keyring, and **never** written to config files, audit logs, or URLs.
+- **Symlink & Traversal Containment:** `nova-backupd` refuses symlinks pointing outside the selected backup source scope, refuses `..` traversal and protected OS roots (`/`, `/boot`, `/usr`, `/etc`, `/proc`, `/sys`, `/dev`), verifies manifest digests/AEAD tags and blob SHA-256 hashes before restoring, requires explicit overwrite confirmation on file conflicts, and never deletes the sole remaining valid backup.
+- **Privilege Separation:** GUI runs unprivileged over `org.novaos.Backup1`; external/system backup paths and schedule policy changes require `PolkitHelper` authorization.
+
 ---
 
 ## 4. Vulnerability Reporting & Legal Compliance

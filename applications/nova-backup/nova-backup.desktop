@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Nova Backup
+Comment=Encrypted incremental backups, destination detection, scheduling, and point-in-time file restoration
+Exec=nova-backup
+Icon=app-backup
+Categories=System;Utility;Archiving;
+Keywords=backup;restore;encryption;aes256;btrfs;usb;schedule;
+StartupNotify=true

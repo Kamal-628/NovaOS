@@ -56,7 +56,7 @@
   - `nova-performance` / `nova-perfd` + `nova-performance-daemon` (hardware CPU/memory/ZRAM/PSI/GPU/thermals & Polkit-gated PowerProfiles/`tuned` monitor over `org.novaos.Performance1` D-Bus) *(In development)*
   - `nova-vaultd` (`org.freedesktop.secrets` + Argon2id/XChaCha20-Poly1305) wired to `nova-vault`, `nova-browser`, and `nova-mail`
   - `nova-updater` / `nova-updaterd` + `nova-updater-daemon` (DNF5 update/advisory/GPG-trust inspection, Btrfs layout/retention/rollback readiness, and Polkit-gated recovery plan over `org.novaos.Updater1`; unattended offline commits & BLS switching planned) *(In development)*
-  - `nova-backupd` (automated Btrfs snapshots + encrypted external/network backups) wired to `nova-backup`
+  - `nova-backup` / `nova-backupd` + `nova-backup-daemon` (AES-256-GCM encrypted full/incremental backups, destination discovery, conflict-safe point-in-time restore, retention protection, and `org.novaos.Backup1` D-Bus/Polkit backend; host timer installation & hot-plug triggers planned) *(In development)*
   - `nova-syncd` (`NovaDrop` mDNS/QUIC peer transfer + E2EE sync) wired to `nova-files` and `nova-notes`
 - **Independent Verification Gate:**
   - `cargo test` suite with mock D-Bus buses, `zbus` contract tests, Spotlight <50ms query benchmark, and VM test proving `nova-updated` rollback after simulated failed boot.

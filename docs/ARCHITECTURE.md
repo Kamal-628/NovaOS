@@ -277,14 +277,14 @@ These four `NovaKit` C++20/Qt 6/QML frontends serve as unprivileged UI clients o
 - **Testing Strategy:** Cryptographic test vectors, auto-lock timeout tests, `org.freedesktop.secrets` compliance tests.
 - **Implementation Milestones:** Phase 5 (System Services).
 
-#### 5.6.4 `nova-backupd` (Backup & Recovery Service)
-- **Purpose:** Scheduled local hourly/daily Btrfs snapshots and encrypted incremental backups to external USB drives or user-configured SFTP/S3-compatible targets.
-- **Technology:** Rust, `btrfs-progs`, `age`/`chacha20poly1305` encryption (or `restic`/`borg` backend wrapper), `udisks2`, `zbus`.
-- **Internal Architecture:** System service coordinating local snapshot retention for `@home` and encrypted deduplicated backups when trusted external drives connect (`udev` / `udisks2` trigger).
-- **Dependencies:** `btrfs-progs`, `udisks2`, `polkit`, `zbus`.
-- **APIs:** `org.novaos.Backup1` (`StartBackup`, `ListRestorePoints`, `RestorePath`, `ConfigureTarget`).
-- **Security Boundaries:** Backup encryption keys stored in `nova-vaultd`; restores validate destination paths and preserve ownership/SELinux contexts.
-- **Testing Strategy:** Bit-rot/corruption detection tests, full restore integrity verification in VM.
+#### 5.6.4 `nova-backupd` / Nova Backup (`nova-backup` + `nova-backup-daemon` + Rust `nova-backupd`)
+- **Purpose:** Point-in-time full and incremental personal-data backups with authenticated encryption, destination discovery, retention management, and conflict-safe file restoration.
+- **Technology:** Rust `nova-backup` (`nova-backupd`) linking OpenSSL `libcrypto` (`AES-256-GCM` chunked AEAD `NVBK1`, `PBKDF2-HMAC-SHA256` 600,000 iterations, streaming `SHA-256`, optional `secret-tool` Secret Service keyring); C++/QtDBus `nova-backup-daemon` exporting `org.novaos.Backup1` (`/org/novaos/Backup`) with `PolkitHelper` & `NovaNotificationClient`; unprivileged QML client `nova-backup`.
+- **Internal Architecture:** Atomic `.staging-<id>` backup commits, content-addressed blob deduplication (`blobs/<aa>/<sha256>`), signed/authenticated manifest verification (`manifest.sha256` / `manifest.enc`), interrupted-staging recovery, `lsblk`/`findmnt`/`gio mount -l` destination probing, and non-secret `QSettings` schedule configuration with `systemd --user` timer preview (not installed on host during development).
+- **Dependencies:** `openssl-libs`/`libcrypto`, `btrfs-progs`, `gio`, `lsblk`, `secret-tool` (optional keyring), `polkit`.
+- **APIs:** `org.novaos.Backup1` (`GetDashboardJson`, `StartBackup`, `VerifyBackup`, `ListFilesJson`, `PreviewRestore`, `ExecuteRestore`, `PruneBackups`, `SaveScheduleConfig`, `KeyringAction`).
+- **Security Boundaries:** Never follows symlinks escaping the selected backup scope; refuses path traversal and protected system roots on backup or restore; requires explicit confirmation before overwriting existing files; never logs or persists plaintext passphrases in config or audit logs; protects the sole remaining valid backup from retention pruning; gates external/system targets and schedule policies behind Polkit.
+- **Testing Strategy:** `cargo test -p nova-backup` + `tst_backup` over an isolated private `dbus-daemon` covering full/incremental, large-file encryption & bit-flip tamper checks, deleted-file recovery, symlink escape, manifest tampering, interrupted backups, disconnected destinations, retention safety, and Polkit denial.
 - **Implementation Milestones:** Phase 5 (System Services).
 
 #### 5.6.5 `nova-sandboxd` & `xdg-desktop-portal-nova` (Application Sandboxing)

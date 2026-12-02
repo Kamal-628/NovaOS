@@ -233,6 +233,8 @@ void ShellController::activateApplication(const QString& appId) {
         program = resolveNovaBinary(QStringLiteral("nova-security"));
     } else if (appId == QStringLiteral("nova-updater") || program == QLatin1String("nova-updater")) {
         program = resolveNovaBinary(QStringLiteral("nova-updater"));
+    } else if (appId == QStringLiteral("nova-backup") || program == QLatin1String("nova-backup")) {
+        program = resolveNovaBinary(QStringLiteral("nova-backup"));
     } else if (!program.isEmpty() && !QFileInfo(program).isAbsolute()) {
         const QString resolved = resolveNovaBinary(program);
         if (!resolved.isEmpty()) {
