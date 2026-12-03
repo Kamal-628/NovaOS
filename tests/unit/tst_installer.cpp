@@ -498,13 +498,23 @@ void TestInstaller::testLiveDracutConfigAndInitramfsVerifier() {
                     QStringLiteral("sh"),
                     outPath});
         QVERIFY2(pack.waitForFinished(15000), "cpio initramfs archive creation timed out");
-        QCOMPARE(pack.exitCode(), 0);
+        const QByteArray packErr = pack.readAllStandardError();
+        QVERIFY2(pack.exitCode() == 0,
+                 qPrintable(QStringLiteral("cpio initramfs archive creation failed (exit %1): %2")
+                                .arg(pack.exitCode())
+                                .arg(QString::fromUtf8(packErr))));
     };
 
     const QString badInitrd = tempDir.filePath(QStringLiteral("bad-initrd.img"));
     const QString goodInitrd = tempDir.filePath(QStringLiteral("good-initrd.img"));
     buildSyntheticInitramfs(QStringLiteral("bad_tree"), false, badInitrd);
+    if (QTest::currentTestFailed()) {
+        return;
+    }
     buildSyntheticInitramfs(QStringLiteral("good_tree"), true, goodInitrd);
+    if (QTest::currentTestFailed()) {
+        return;
+    }
 
     QProcess failProc;
     failProc.start(verifier, {QStringLiteral("--initramfs"), badInitrd});
@@ -637,7 +647,7 @@ void TestInstaller::testSpiceClipboardAndQemuIntegration() {
     gtkProc.start(qemuRunner, {QStringLiteral("--dry-run"), QStringLiteral("--print-cmd"),
                                QStringLiteral("--display"), QStringLiteral("gtk")});
     QVERIFY(gtkProc.waitForFinished(10000));
-    QCOMPARE(gtkProc.exitCode(), 0);
+    QVERIFY2(gtkProc.exitCode() == 0, gtkProc.readAllStandardError().constData());
     const QByteArray gtkOut = gtkProc.readAllStandardOutput();
     QVERIFY(gtkOut.contains("qemu-vdagent"));
     QVERIFY(gtkOut.contains("clipboard=on"));
@@ -649,7 +659,7 @@ void TestInstaller::testSpiceClipboardAndQemuIntegration() {
                                  QStringLiteral("--display"), QStringLiteral("spice"),
                                  QStringLiteral("--spice-port"), QStringLiteral("5900")});
     QVERIFY(spiceProc.waitForFinished(10000));
-    QCOMPARE(spiceProc.exitCode(), 0);
+    QVERIFY2(spiceProc.exitCode() == 0, spiceProc.readAllStandardError().constData());
     const QByteArray spiceOut = spiceProc.readAllStandardOutput();
     QVERIFY(spiceOut.contains("spicevmc"));
     QVERIFY(spiceOut.contains("port=5900"));
@@ -660,7 +670,7 @@ void TestInstaller::testSpiceClipboardAndQemuIntegration() {
     noneProc.start(qemuRunner, {QStringLiteral("--dry-run"), QStringLiteral("--print-cmd"),
                                 QStringLiteral("--display"), QStringLiteral("none")});
     QVERIFY(noneProc.waitForFinished(10000));
-    QCOMPARE(noneProc.exitCode(), 0);
+    QVERIFY2(noneProc.exitCode() == 0, noneProc.readAllStandardError().constData());
     const QByteArray noneOut = noneProc.readAllStandardOutput();
     QVERIFY(noneOut.contains("Clipboard   : disabled"));
 

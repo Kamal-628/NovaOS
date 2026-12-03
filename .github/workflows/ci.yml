@@ -23,7 +23,8 @@ jobs:
             qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwayland-devel \
             qt6-qtsvg-devel qt6-qttools-devel wayland-devel gtest-devel \
             rust cargo openssl-devel dbus-daemon poppler-utils \
-            python3-kickstart checkpolicy policycoreutils
+            python3-kickstart checkpolicy policycoreutils \
+            cpio findutils dracut qemu-system-x86-core
 
       - name: Build Rust worker binaries (required by C++ daemon tests)
         run: cargo build --manifest-path system/Cargo.toml --jobs 2
