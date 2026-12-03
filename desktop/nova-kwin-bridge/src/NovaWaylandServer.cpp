@@ -1,6 +1,9 @@
 #include "nova/compositor/NovaWaylandServer.h"
 
+#include <QClipboard>
 #include <QCoreApplication>
+#include <QGuiApplication>
+#include <QMimeData>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QWaylandOutputMode>
@@ -56,12 +59,27 @@ bool NovaWaylandServer::start(QWindow* hostWindow, const QString& preferredSocke
     m_output->setModel(QStringLiteral("Nova Compositor Output"));
 
     m_compositor->setDefaultOutput(m_output.get());
+    // Sync host/parent compositor clipboard (e.g. KWin + spice-vdagent) with nested clients.
+    m_compositor->setRetainedSelectionEnabled(true);
     m_compositor->create();
 
     if (!m_compositor->isCreated()) {
         m_output.reset();
         m_compositor.reset();
         return false;
+    }
+
+    if (QClipboard* cb = QGuiApplication::clipboard(); cb != nullptr) {
+        connect(cb,
+                &QClipboard::changed,
+                m_compositor.get(),
+                [this, cb](QClipboard::Mode mode) {
+                    if (mode == QClipboard::Clipboard && m_compositor != nullptr && !cb->ownsClipboard()) {
+                        if (const QMimeData* md = cb->mimeData(QClipboard::Clipboard); md != nullptr) {
+                            m_compositor->overrideSelection(md);
+                        }
+                    }
+                });
     }
 
     m_xdgShell = std::make_unique<QWaylandXdgShell>(m_compositor.get());

@@ -215,6 +215,27 @@ void TestStaging::cmakeDestdirInstallStagesRuntimeLayoutCleanly() {
     QVERIFY(QFileInfo::exists(stageRoot.filePath(QStringLiteral("share/novaos/wallpapers/nova-aurora-light.svg"))));
     QVERIFY(QFileInfo::exists(stageRoot.filePath(QStringLiteral("share/novaos/brand-tokens.json"))));
     QVERIFY(QFileInfo::exists(stageRoot.filePath(QStringLiteral("share/icons/hicolor/scalable/apps/nova-logo.svg"))));
+    QVERIFY(QFileInfo(stageRoot.filePath(QStringLiteral("bin/nova-wayland-session"))).isExecutable());
+    QVERIFY(QFileInfo::exists(stageRoot.filePath(QStringLiteral("share/wayland-sessions/nova-wayland.desktop"))));
+    QVERIFY(QFileInfo::exists(stageRoot.filePath(QStringLiteral("lib/systemd/user/nova-session.target"))));
+    QVERIFY(QFileInfo::exists(stageRoot.filePath(QStringLiteral("lib/systemd/user/nova-backup-daemon.service"))));
+    QVERIFY(QFileInfo::exists(stageRoot.filePath(QStringLiteral("share/dbus-1/services/org.novaos.Backup1.service"))));
+    QVERIFY(QFileInfo::exists(stageRoot.filePath(QStringLiteral("share/polkit-1/actions/org.novaos.backup.policy"))));
+    QVERIFY(QFileInfo::exists(stageRoot.filePath(QStringLiteral("lib/tmpfiles.d/novaos.conf"))));
+    const QString stagedSddmConf =
+        stageRoot.filePath(QStringLiteral("lib/sddm/sddm.conf.d/90-nova-wayland.conf"));
+    QVERIFY(QFileInfo::exists(stagedSddmConf));
+    {
+        QFile sddmFile(stagedSddmConf);
+        QVERIFY(sddmFile.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString sddmText = QString::fromUtf8(sddmFile.readAll());
+        QVERIFY(sddmText.contains(QStringLiteral("DisplayServer=wayland")));
+        QVERIFY(!sddmText.contains(QStringLiteral("[Autologin]")));
+        QVERIFY(!sddmText.contains(QStringLiteral("User=")));
+    }
+    QVERIFY(QFileInfo::exists(stageRoot.filePath(QStringLiteral("share/selinux/packages/nova/nova_os.te"))));
+    QVERIFY(QFileInfo::exists(stageRoot.filePath(QStringLiteral("share/selinux/packages/nova/nova_os.fc"))));
+    QVERIFY(QFileInfo(stageRoot.filePath(QStringLiteral("libexec/anaconda/nova-webui-opener"))).isExecutable());
     QVERIFY(!QDir(stageRoot.filePath(QStringLiteral("include"))).exists());
 }
 

@@ -1,0 +1,26 @@
+module nova_os 1.0;
+
+require {
+    type bin_t;
+    type tmp_t;
+    type usr_t;
+    type var_run_t;
+    type var_lib_t;
+    type var_log_t;
+    type user_tmp_t;
+    attribute file_type;
+    class dir { add_name create getattr open read remove_name rmdir search setattr write };
+    class file { append create execute execute_no_trans getattr ioctl link lock map open read rename setattr unlink write };
+    class lnk_file { getattr read };
+}
+
+# Nova OS file labeling types for binaries, private runtime state, persistent data, and logs
+type nova_exec_t;
+type nova_var_lib_t;
+type nova_var_log_t;
+type nova_runtime_t;
+
+typeattribute nova_exec_t file_type;
+typeattribute nova_var_lib_t file_type;
+typeattribute nova_var_log_t file_type;
+typeattribute nova_runtime_t file_type;

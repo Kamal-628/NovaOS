@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use crate::has_sufficient_update_space;
 use crate::json_min::{parse_json, JsonValue};
@@ -390,10 +389,10 @@ pub fn evaluate_pre_update_snapshot_readiness(
 }
 
 fn query_root_statvfs() -> (u64, u64) {
-    let Ok(out) = Command::new("df")
-        .args(["-B1", "--output=avail,size", "/"])
-        .output()
-    else {
+    let Ok(mut cmd) = crate::safe_cmd::trusted_command("df") else {
+        return (0, 0);
+    };
+    let Ok(out) = cmd.args(["-B1", "--output=avail,size", "/"]).output() else {
         return (0, 0);
     };
     if !out.status.success() {
@@ -410,16 +409,21 @@ fn query_root_statvfs() -> (u64, u64) {
 }
 
 pub fn collect_btrfs_telemetry() -> BtrfsTelemetry {
-    let mounts = Command::new("findmnt")
-        .args(["-rn", "-o", "FSTYPE,SOURCE,TARGET,OPTIONS"])
-        .output()
+    let mounts = crate::safe_cmd::trusted_command("findmnt")
         .ok()
+        .and_then(|mut c| {
+            c.args(["-rn", "-o", "FSTYPE,SOURCE,TARGET,OPTIONS"])
+                .output()
+                .ok()
+        })
         .filter(|o| o.status.success())
         .map(|o| parse_findmnt_entries(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default();
 
     let (btrfs_progs_available, btrfs_progs_version) =
-        match Command::new("btrfs").arg("--version").output() {
+        match crate::safe_cmd::trusted_command("btrfs")
+            .and_then(|mut c| c.arg("--version").output().map_err(|e| e.to_string()))
+        {
             Ok(o) if o.status.success() => (
                 true,
                 String::from_utf8_lossy(&o.stdout)
@@ -432,9 +436,8 @@ pub fn collect_btrfs_telemetry() -> BtrfsTelemetry {
             _ => (false, String::new()),
         };
 
-    let snapper_available = Command::new("snapper")
-        .arg("--version")
-        .output()
+    let snapper_available = crate::safe_cmd::trusted_command("snapper")
+        .and_then(|mut c| c.arg("--version").output().map_err(|e| e.to_string()))
         .map(|o| o.status.success())
         .unwrap_or(false);
 
@@ -443,15 +446,15 @@ pub fn collect_btrfs_telemetry() -> BtrfsTelemetry {
         let try_paths = ["/", "/var", "/home"];
         let mut found = Vec::new();
         for p in try_paths {
-            if let Ok(o) = Command::new("btrfs")
-                .args(["subvolume", "list", p])
-                .output()
-            {
-                if o.status.success() {
-                    let parsed = parse_btrfs_subvolume_list(&String::from_utf8_lossy(&o.stdout));
-                    if !parsed.is_empty() {
-                        found = parsed;
-                        break;
+            if let Ok(mut cmd) = crate::safe_cmd::trusted_command("btrfs") {
+                if let Ok(o) = cmd.args(["subvolume", "list", p]).output() {
+                    if o.status.success() {
+                        let parsed =
+                            parse_btrfs_subvolume_list(&String::from_utf8_lossy(&o.stdout));
+                        if !parsed.is_empty() {
+                            found = parsed;
+                            break;
+                        }
                     }
                 }
             }
@@ -481,10 +484,9 @@ pub fn collect_btrfs_telemetry() -> BtrfsTelemetry {
     );
 
     let mut snapshots = if snapper_available {
-        Command::new("snapper")
-            .args(["--jsonout", "list"])
-            .output()
+        crate::safe_cmd::trusted_command("snapper")
             .ok()
+            .and_then(|mut c| c.args(["--jsonout", "list"]).output().ok())
             .filter(|o| o.status.success())
             .map(|o| {
                 parse_snapper_json_list(&String::from_utf8_lossy(&o.stdout), &active_booted_subvol)

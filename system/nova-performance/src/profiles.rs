@@ -1,4 +1,4 @@
-use std::process::Command;
+use crate::safe_cmd::{resolve_trusted_binary, trusted_command};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PerformanceProfile {
@@ -162,14 +162,12 @@ pub fn detect_profile_backend(
 }
 
 pub fn probe_live_profile_state() -> ProfileBackendState {
-    let tuned_installed = Command::new("which")
-        .arg("tuned-adm")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+    let tuned_installed = resolve_trusted_binary("tuned-adm").is_some();
 
     let tuned_out = if tuned_installed {
-        Command::new("tuned-adm").arg("active").output().ok()
+        trusted_command("tuned-adm")
+            .ok()
+            .and_then(|mut c| c.arg("active").output().ok())
     } else {
         None
     };
@@ -225,7 +223,7 @@ pub fn apply_profile(target: &str) -> Result<String, String> {
         return Err("Unsupported profile mapping".to_string());
     };
 
-    let output = Command::new("tuned-adm")
+    let output = trusted_command("tuned-adm")?
         .args(["profile", tuned_prof])
         .output()
         .map_err(|e| format!("Failed to invoke tuned-adm: {e}"))?;

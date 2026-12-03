@@ -26,6 +26,7 @@ class TerminalController : public QAbstractListModel {
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchChanged)
     Q_PROPERTY(int searchMatchCount READ searchMatchCount NOTIFY searchChanged)
     Q_PROPERTY(QString searchPreviewLine READ searchPreviewLine NOTIFY searchChanged)
+    Q_PROPERTY(bool canPaste READ canPaste NOTIFY clipboardChanged)
 
 public:
     enum Roles {
@@ -60,6 +61,7 @@ public:
     void setSearchQuery(const QString& query);
     int searchMatchCount() const noexcept { return m_searchMatches.size(); }
     QString searchPreviewLine() const;
+    bool canPaste() const;
 
     PtySession* sessionAt(int index) const;
 
@@ -69,8 +71,8 @@ public:
     Q_INVOKABLE void nextTab();
     Q_INVOKABLE void handleKeyInput(int key, int modifiers, const QString& text);
     Q_INVOKABLE void sendCommandLine(const QString& line);
-    Q_INVOKABLE void copyToClipboard(const QString& selectedText);
-    Q_INVOKABLE void pasteFromClipboard();
+    Q_INVOKABLE bool copyToClipboard(const QString& selectedText);
+    Q_INVOKABLE bool pasteFromClipboard(bool allowSelectionFallback = false);
     Q_INVOKABLE void resizeCurrentPty(int cols, int rows);
     Q_INVOKABLE void nextSearchMatch();
     Q_INVOKABLE void previousSearchMatch();
@@ -80,6 +82,7 @@ signals:
     void currentOutputChanged();
     void preferencesChanged();
     void searchChanged();
+    void clipboardChanged();
 
 private:
     void recomputeSearchMatches();

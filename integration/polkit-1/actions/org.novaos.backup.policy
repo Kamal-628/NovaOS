@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/polkit/policyconfig-1.dtd">
+<policyconfig>
+  <vendor>Nova OS</vendor>
+  <vendor_url>https://novaos.example.org</vendor_url>
+
+  <action id="org.novaos.backup.privileged-target">
+    <description>Access privileged backup locations</description>
+    <message>Authentication is required to access a backup or source path outside your home directory.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.novaos.backup.restore-system">
+    <description>Restore files to a privileged destination</description>
+    <message>Authentication is required to restore backup files outside your user-owned directories.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.novaos.backup.manage-schedule">
+    <description>Configure automated Nova Backup schedules</description>
+    <message>Authentication is required to modify automated backup schedules and retention policies.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

@@ -13,6 +13,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QVariantMap>
 #include <QWindow>
@@ -138,6 +139,19 @@ ShellController::ShellController(QObject* parent)
             });
 }
 
+ShellController::~ShellController() {
+    if (m_spiceAgentProcess != nullptr) {
+        if (m_spiceAgentProcess->state() != QProcess::NotRunning) {
+            m_spiceAgentProcess->terminate();
+            if (!m_spiceAgentProcess->waitForFinished(500)) {
+                m_spiceAgentProcess->kill();
+                m_spiceAgentProcess->waitForFinished(500);
+            }
+        }
+        m_spiceAgentProcess = nullptr;
+    }
+}
+
 void ShellController::registerDBusService() {
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) {
@@ -147,9 +161,44 @@ void ShellController::registerDBusService() {
     bus.registerObject(QStringLiteral("/Shell"), this, QDBusConnection::ExportScriptableSlots | QDBusConnection::ExportAllInvokables);
 }
 
+bool ShellController::shouldStartSpiceAgent(const QString& displayEnv,
+                                            bool virtioPortPresent,
+                                            const QString& spiceAgentPath) {
+    return !displayEnv.trimmed().isEmpty() &&
+           virtioPortPresent &&
+           !spiceAgentPath.isEmpty() &&
+           QFileInfo(spiceAgentPath).isExecutable();
+}
+
+void ShellController::ensureSpiceAgentRunning() {
+    if (m_spiceAgentProcess != nullptr && m_spiceAgentProcess->state() != QProcess::NotRunning) {
+        return;
+    }
+
+    const QString display = qEnvironmentVariable("DISPLAY");
+    const bool virtioPresent = QFileInfo::exists(QStringLiteral("/dev/virtio-ports/com.redhat.spice.0"));
+    const QString agentBin = QStandardPaths::findExecutable(QStringLiteral("spice-vdagent"));
+    if (!shouldStartSpiceAgent(display, virtioPresent, agentBin)) {
+        return;
+    }
+
+    if (m_spiceAgentProcess == nullptr) {
+        m_spiceAgentProcess = new QProcess(this);
+        connect(m_spiceAgentProcess,
+                &QProcess::finished,
+                this,
+                [this](int, QProcess::ExitStatus) {
+                    // Handled gracefully if vdagent exits or another session instance already owns it.
+                });
+    }
+    // Foreground (-x) binds spice-vdagent lifetime cleanly to the shell session.
+    m_spiceAgentProcess->start(agentBin, {QStringLiteral("-x")});
+}
+
 bool ShellController::initializeCompositor(QWindow* hostWindow) {
     const bool ok = m_waylandServer.start(hostWindow);
     if (ok) {
+        ensureSpiceAgentRunning();
         setStatusBanner(QStringLiteral("Wayland ready (%1) · %2")
                             .arg(m_waylandServer.socketName(), m_waylandServer.backendDescription()));
     } else {

@@ -3,7 +3,8 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+
+use crate::safe_cmd::{is_safe_path_argument, trusted_command};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DestinationCandidate {
@@ -62,9 +63,17 @@ pub fn is_forbidden_backup_path(path: &str) -> bool {
 }
 
 pub fn query_path_space(path: &Path) -> (u64, u64) {
-    let Ok(out) = Command::new("df")
+    let path_str = path.to_string_lossy();
+    if !is_safe_path_argument(&path_str) {
+        return (0, 0);
+    }
+    let Ok(mut cmd) = trusted_command("df") else {
+        return (0, 0);
+    };
+    let Ok(out) = cmd
         .arg("-B1")
         .arg("--output=avail,size")
+        .arg("--")
         .arg(path)
         .output()
     else {
@@ -115,6 +124,26 @@ pub fn probe_destination_connectivity(dest_path: &str) -> (bool, bool, u64, u64,
             "Destination must be an existing directory (not a symlink or file)".to_string(),
         );
     }
+    if crate::fd_safe::open_anchored_abs_dir(p, false).is_err() {
+        return (
+            false,
+            false,
+            0,
+            0,
+            "Destination contains unsafe symlink component".to_string(),
+        );
+    }
+    if let Ok(canon) = fs::canonicalize(p) {
+        if is_forbidden_backup_path(&canon.to_string_lossy()) {
+            return (
+                false,
+                false,
+                0,
+                0,
+                "Canonical destination resolves to forbidden system directory".to_string(),
+            );
+        }
+    }
 
     let (free_b, total_b) = query_path_space(p);
     let writable = !meta.permissions().readonly() && check_dir_writable_probe(p);
@@ -127,20 +156,20 @@ pub fn probe_destination_connectivity(dest_path: &str) -> (bool, bool, u64, u64,
 }
 
 fn check_dir_writable_probe(dir: &Path) -> bool {
+    let Ok(dir_fd) = crate::fd_safe::open_anchored_abs_dir(dir, false) else {
+        return false;
+    };
     let mut rnd = [0u8; 4];
     let _ = crate::crypto::random_bytes(&mut rnd);
-    let probe = dir.join(format!(
+    let probe_name = format!(
         ".nova-probe-{}-{}",
         std::process::id(),
         crate::crypto::hex_encode(&rnd)
-    ));
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-    {
-        Ok(_) => {
-            let _ = fs::remove_file(&probe);
+    );
+    match dir_fd.open_file_create_excl(&probe_name, 0o600) {
+        Ok(fh) => {
+            drop(fh);
+            let _ = dir_fd.unlink_file(&probe_name);
             true
         }
         Err(_) => false,
@@ -285,13 +314,20 @@ pub fn discover_destinations(extra_local_dirs: &[String]) -> Vec<DestinationCand
             continue;
         }
         let (connected, writable, free_b, total_b, detail) = probe_destination_connectivity(dir);
-        let fstype = Command::new("findmnt")
-            .args(["-no", "FSTYPE", "-T", dir])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
+        let fstype = if is_safe_path_argument(dir) {
+            trusted_command("findmnt")
+                .ok()
+                .and_then(|mut c| {
+                    c.args(["-no", "FSTYPE", &format!("--target={dir}")])
+                        .output()
+                        .ok()
+                })
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         results.push(DestinationCandidate {
             id: format!("local:{dir}"),
             label: format!("Local Directory ({dir})"),
@@ -311,10 +347,11 @@ pub fn discover_destinations(extra_local_dirs: &[String]) -> Vec<DestinationCand
     }
 
     // 2. Real mounted partitions, USB drives, and Btrfs mounts via lsblk + findmnt
-    if let Ok(out) = Command::new("findmnt")
-        .args(["-rn", "-o", "FSTYPE,SOURCE,TARGET,OPTIONS"])
-        .output()
-    {
+    if let Some(out) = trusted_command("findmnt").ok().and_then(|mut c| {
+        c.args(["-rn", "-o", "FSTYPE,SOURCE,TARGET,OPTIONS"])
+            .output()
+            .ok()
+    }) {
         if out.status.success() {
             let txt = String::from_utf8_lossy(&out.stdout);
             for line in txt.lines() {
@@ -358,14 +395,15 @@ pub fn discover_destinations(extra_local_dirs: &[String]) -> Vec<DestinationCand
         }
     }
 
-    if let Ok(out) = Command::new("lsblk")
-        .args([
+    if let Some(out) = trusted_command("lsblk").ok().and_then(|mut c| {
+        c.args([
             "-P",
             "-o",
             "NAME,TYPE,FSTYPE,RM,HOTPLUG,MOUNTPOINT,SIZE,LABEL",
         ])
         .output()
-    {
+        .ok()
+    }) {
         if out.status.success() {
             for line in String::from_utf8_lossy(&out.stdout).lines() {
                 let get_kv = |k: &str| -> String {
@@ -428,7 +466,10 @@ pub fn discover_destinations(extra_local_dirs: &[String]) -> Vec<DestinationCand
     }
 
     // 3. Active network mounts via `gio mount -l`
-    if let Ok(out) = Command::new("gio").args(["mount", "-l"]).output() {
+    if let Some(out) = trusted_command("gio")
+        .ok()
+        .and_then(|mut c| c.args(["mount", "-l"]).output().ok())
+    {
         if out.status.success() {
             for net in parse_gio_network_mounts(&String::from_utf8_lossy(&out.stdout)) {
                 if !results.iter().any(|r| r.path == net.path) {

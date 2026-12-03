@@ -61,6 +61,52 @@ endfunction()
 add_subdirectory(design-system)
 add_subdirectory(desktop)
 add_subdirectory(applications)
+add_subdirectory(integration)
+
+set(NOVA_INSTALL_SYSCONFDIR "${CMAKE_INSTALL_SYSCONFDIR}")
+if(CMAKE_INSTALL_PREFIX STREQUAL "/usr" AND NOVA_INSTALL_SYSCONFDIR STREQUAL "etc")
+    set(NOVA_INSTALL_SYSCONFDIR "/etc")
+endif()
+
+install(
+    FILES
+        installer/config/nova-installer.conf
+    DESTINATION "${NOVA_INSTALL_SYSCONFDIR}/anaconda/conf.d"
+    RENAME "90-nova-installer.conf"
+)
+
+install(
+    FILES
+        installer/profiles/nova-default.conf
+    DESTINATION "${NOVA_INSTALL_SYSCONFDIR}/anaconda/profile.d"
+    RENAME "nova.conf"
+)
+
+install(
+    FILES
+        installer/profiles/install-profiles.json
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/novaos/installer"
+)
+
+install(
+    FILES
+        installer/branding/nova-branding.css
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/cockpit/branding/nova"
+    RENAME "branding.css"
+)
+
+install(
+    FILES
+        branding/icons/nova-logo.svg
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/cockpit/branding/nova"
+    RENAME "logo.svg"
+)
+
+install(
+    PROGRAMS
+        installer/anaconda/nova-webui-opener
+    DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/anaconda"
+)
 
 install(
     FILES

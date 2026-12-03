@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Nova OS Wayland Session Launcher
+# Starts kwin_wayland hosting nova-shell when available, or launches nova-shell directly
+# in nested/compositor-integrated mode when kwin_wayland is absent.
+set -euo pipefail
+
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Nova}"
+export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-nova-wayland}"
+export XDG_SESSION_TYPE="wayland"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
+export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+
+if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" && ! -L "${XDG_RUNTIME_DIR}" ]]; then
+    install -d -m 0700 "${XDG_RUNTIME_DIR}/novaos" 2>/dev/null || true
+fi
+
+SHELL_BIN="${NOVA_SHELL_BIN:-/usr/bin/nova-shell}"
+if [[ ! -x "${SHELL_BIN}" ]]; then
+    SHELL_BIN="$(command -v nova-shell || true)"
+fi
+if [[ -z "${SHELL_BIN}" || ! -x "${SHELL_BIN}" ]]; then
+    echo "nova-wayland-session: nova-shell executable not found" >&2
+    exit 1
+fi
+
+run_compositor_or_shell() {
+    local kwin_bin=""
+    if command -v kwin_wayland >/dev/null 2>&1; then
+        kwin_bin="$(command -v kwin_wayland)"
+    elif [[ -x /usr/bin/kwin_wayland ]]; then
+        kwin_bin="/usr/bin/kwin_wayland"
+    fi
+
+    if [[ -n "${kwin_bin}" ]]; then
+        local kwin_args=()
+        if command -v Xwayland >/dev/null 2>&1 || [[ -x /usr/bin/Xwayland ]]; then
+            kwin_args+=(--xwayland)
+        fi
+        exec "${kwin_bin}" --exit-with-session="${SHELL_BIN}" ${kwin_args[@]+"${kwin_args[@]}"}
+    fi
+    exec "${SHELL_BIN}"
+}
+
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v dbus-run-session >/dev/null 2>&1; then
+    exec dbus-run-session -- bash -c '
+        export XDG_CURRENT_DESKTOP="$1"
+        export XDG_SESSION_DESKTOP="$2"
+        export XDG_SESSION_TYPE="wayland"
+        export QT_QPA_PLATFORM="$3"
+        export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+        if command -v kwin_wayland >/dev/null 2>&1; then
+            kwin_args=()
+            if command -v Xwayland >/dev/null 2>&1 || [[ -x /usr/bin/Xwayland ]]; then
+                kwin_args+=(--xwayland)
+            fi
+            exec kwin_wayland --exit-with-session="$4" ${kwin_args[@]+"${kwin_args[@]}"}
+        fi
+        exec "$4"
+    ' _ "${XDG_CURRENT_DESKTOP}" "${XDG_SESSION_DESKTOP}" "${QT_QPA_PLATFORM}" "${SHELL_BIN}"
+fi
+
+run_compositor_or_shell

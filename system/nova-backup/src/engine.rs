@@ -3,9 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_int;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs::{self, File};
+use std::io;
 use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,11 +12,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::crypto::{
     decrypt_and_verify_handle, decrypt_bytes_authenticated, derive_key_pbkdf2,
     encrypt_bytes_authenticated, encrypt_file_handle_into_dir, hex_decode, hex_encode,
-    random_bytes, sha256_bytes, sha256_file_handle, ZeroizingKey, LINUX_O_NOFOLLOW, PBKDF2_ITERS,
-    SALT_LEN,
+    random_bytes, sha256_bytes, sha256_file_handle, ZeroizingKey, PBKDF2_ITERS, SALT_LEN,
 };
-use crate::destinations::probe_destination_connectivity;
-use crate::fd_safe::{open_beneath_path_nofollow, DirFd, LinkOutcome};
+use crate::destinations::{is_forbidden_backup_path, probe_destination_connectivity};
+use crate::fd_safe::{
+    open_anchored_abs_dir, open_beneath_path_nofollow, DirFd, LinkOutcome, TargetKind,
+};
 use crate::json_min::{escape_json, parse_json, push_json_str_array, JsonValue};
 
 const LOCK_SH: c_int = 1;
@@ -32,80 +32,63 @@ extern "C" {
 /// - Single lock file `<dest_dir>/nova-backups/.nova-backup.lock` per repository (no lock nesting).
 /// - Mutating operations (`run_backup`, `discard_interrupted_staging`, `prune_old_backups`) hold `LOCK_EX`.
 /// - Read/verify/restore operations (`list_backups`, `load_manifest`, `verify_backup`, `preview_restore`,
-///   `execute_restore`) hold `LOCK_SH` for their entire duration via `*_unlocked` inner helpers so a lock
+///   `execute_restore`) hold `LOCK_SH` for their entire duration via `*_in_repo` inner helpers so a lock
 ///   is never re-acquired or upgraded within the same call stack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RepoLockMode {
-    Shared,
-    Exclusive,
-}
-
 pub struct RepoLockGuard {
     file: File,
+    repo_fd: DirFd,
 }
 
 impl RepoLockGuard {
+    pub fn repo_fd(&self) -> &DirFd {
+        &self.repo_fd
+    }
+
     pub fn acquire(dest_dir: &Path) -> Result<Self, String> {
-        let root = store_root(dest_dir);
-        fs::create_dir_all(&root).map_err(|e| format!("create repo root failed: {e}"))?;
-        let _root_dir = DirFd::open_root(&root)?;
-        let lock_path = root.join(".nova-backup.lock");
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .custom_flags(LINUX_O_NOFOLLOW)
-            .open(&lock_path)
-            .map_err(|e| format!("open repo lock {} failed: {e}", lock_path.display()))?;
-        Self::flock_file(file, LOCK_EX)
+        let dest_str = dest_dir.to_string_lossy();
+        if is_forbidden_backup_path(&dest_str) {
+            return Err("Refusing forbidden backup destination path".to_string());
+        }
+        let dest_fd = open_anchored_abs_dir(dest_dir, false)?;
+        let canon_dest = fs::canonicalize(dest_dir)
+            .map_err(|e| format!("Canonicalize backup destination failed: {e}"))?;
+        if is_forbidden_backup_path(&canon_dest.to_string_lossy()) {
+            return Err("Canonical backup destination resolves to forbidden path".to_string());
+        }
+        let repo_fd = dest_fd.mkdir_and_open_nofollow(STORE_DIR_NAME)?;
+        let file = repo_fd.open_file_rw_create_nofollow(".nova-backup.lock", 0o600)?;
+        Self::flock_file(file, LOCK_EX, repo_fd)
     }
 
     pub fn acquire_shared_if_exists(dest_dir: &Path) -> Result<Option<Self>, String> {
-        let root = store_root(dest_dir);
-        if !root.exists() {
+        let dest_str = dest_dir.to_string_lossy();
+        if is_forbidden_backup_path(&dest_str) {
+            return Err("Refusing forbidden backup destination path".to_string());
+        }
+        if !dest_dir.exists() {
             return Ok(None);
         }
-        let _root_dir = DirFd::open_root(&root)?;
-        let lock_path = root.join(".nova-backup.lock");
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(LINUX_O_NOFOLLOW)
-            .open(&lock_path)
-        {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                match OpenOptions::new()
-                    .create(true)
-                    .read(true)
-                    .write(true)
-                    .truncate(false)
-                    .custom_flags(LINUX_O_NOFOLLOW)
-                    .open(&lock_path)
-                {
-                    Ok(f) => f,
-                    Err(ce)
-                        if matches!(
-                            ce.kind(),
-                            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
-                        ) =>
-                    {
-                        return Ok(None);
-                    }
-                    Err(ce) => {
-                        return Err(format!(
-                            "create shared repo lock {} failed: {ce}",
-                            lock_path.display()
-                        ));
-                    }
-                }
-            }
+        let dest_fd = open_anchored_abs_dir(dest_dir, false)?;
+        let canon_dest = fs::canonicalize(dest_dir)
+            .map_err(|e| format!("Canonicalize backup destination failed: {e}"))?;
+        if is_forbidden_backup_path(&canon_dest.to_string_lossy()) {
+            return Err("Canonical backup destination resolves to forbidden path".to_string());
+        }
+        let Some(repo_fd) = dest_fd.try_open_subdir_nofollow(STORE_DIR_NAME)? else {
+            return Ok(None);
+        };
+        let file = match repo_fd.try_open_file_read_nofollow(".nova-backup.lock") {
+            Ok(Some(f)) => f,
+            Ok(None) => match repo_fd.open_file_rw_create_nofollow(".nova-backup.lock", 0o600) {
+                Ok(f) => f,
+                Err(_) => return Ok(None),
+            },
             Err(e) => return Err(format!("open shared repo lock failed: {e}")),
         };
-        Ok(Some(Self::flock_file(file, LOCK_SH)?))
+        Ok(Some(Self::flock_file(file, LOCK_SH, repo_fd)?))
     }
 
-    fn flock_file(file: File, op: c_int) -> Result<Self, String> {
+    fn flock_file(file: File, op: c_int, repo_fd: DirFd) -> Result<Self, String> {
         loop {
             let rc = unsafe { flock(file.as_raw_fd(), op) };
             if rc == 0 {
@@ -117,7 +100,7 @@ impl RepoLockGuard {
             }
             return Err(format!("acquire repository flock failed: {err}"));
         }
-        Ok(Self { file })
+        Ok(Self { file, repo_fd })
     }
 }
 
@@ -302,20 +285,6 @@ fn generate_backup_id() -> String {
         seq,
         hex_encode(&rand)
     )
-}
-
-fn write_and_sync_file(path: &Path, data: &[u8]) -> Result<(), String> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .custom_flags(LINUX_O_NOFOLLOW)
-        .open(path)
-        .map_err(|e| format!("open {} failed: {e}", path.display()))?;
-    file.write_all(data)
-        .map_err(|e| format!("write {} failed: {e}", path.display()))?;
-    file.sync_all()
-        .map_err(|e| format!("sync {} failed: {e}", path.display()))
 }
 
 pub fn split_blob_rel(blob_rel: &str) -> Result<(&str, &str), String> {
@@ -698,37 +667,78 @@ fn parse_meta_json_val(val: &JsonValue) -> Result<BackupMeta, String> {
     })
 }
 
+pub fn open_repo_dir_nofollow(dest_dir: &Path) -> Result<DirFd, String> {
+    let dest_str = dest_dir.to_string_lossy();
+    if is_forbidden_backup_path(&dest_str) {
+        return Err("Refusing forbidden backup destination path".to_string());
+    }
+    let dest_fd = open_anchored_abs_dir(dest_dir, false)?;
+    let canon_dest = fs::canonicalize(dest_dir)
+        .map_err(|e| format!("Canonicalize backup destination failed: {e}"))?;
+    if is_forbidden_backup_path(&canon_dest.to_string_lossy()) {
+        return Err("Canonical backup destination resolves to forbidden path".to_string());
+    }
+    dest_fd.open_subdir_nofollow(STORE_DIR_NAME)
+}
+
 pub fn load_manifest(
     dest_dir: &Path,
     backup_id: &str,
     passphrase: Option<&str>,
 ) -> Result<BackupManifest, String> {
-    let _shared_lock = RepoLockGuard::acquire_shared_if_exists(dest_dir)?;
-    load_manifest_unlocked(dest_dir, backup_id, passphrase)
+    let shared_lock = RepoLockGuard::acquire_shared_if_exists(dest_dir)?;
+    let Some(guard) = shared_lock else {
+        return Err(format!("Backup snapshot '{backup_id}' does not exist"));
+    };
+    load_manifest_in_repo(guard.repo_fd(), backup_id, passphrase)
 }
 
+#[cfg(test)]
 pub fn load_manifest_unlocked(
     dest_dir: &Path,
+    backup_id: &str,
+    passphrase: Option<&str>,
+) -> Result<BackupManifest, String> {
+    let repo_fd = open_repo_dir_nofollow(dest_dir)?;
+    load_manifest_in_repo(&repo_fd, backup_id, passphrase)
+}
+
+pub fn load_manifest_in_repo(
+    repo_fd: &DirFd,
     backup_id: &str,
     passphrase: Option<&str>,
 ) -> Result<BackupManifest, String> {
     if !is_valid_backup_id(backup_id) {
         return Err(format!("Invalid backup ID '{backup_id}'"));
     }
-    let snap_dir = snapshots_dir(dest_dir).join(backup_id);
-    if !snap_dir.is_dir() {
-        return Err(format!("Backup snapshot '{backup_id}' does not exist"));
+    let snaps_fd = repo_fd
+        .open_subdir_nofollow("snapshots")
+        .map_err(|_| format!("Backup snapshot '{backup_id}' does not exist"))?;
+    let snap_fd = snaps_fd
+        .open_subdir_nofollow(backup_id)
+        .map_err(|_| format!("Backup snapshot '{backup_id}' unavailable or unsafe symlink"))?;
+
+    let meta_raw = snap_fd
+        .read_file_to_string_nofollow("backup.meta.json")
+        .map_err(|e| format!("Failed reading backup.meta.json in snapshot '{backup_id}': {e}"))?;
+    let meta = parse_meta_json(&meta_raw)?;
+    if meta.id != backup_id {
+        return Err(format!(
+            "Snapshot metadata ID '{}' does not match directory '{}'",
+            meta.id, backup_id
+        ));
     }
 
-    let meta_path = snap_dir.join("backup.meta.json");
-    let meta_raw = fs::read_to_string(&meta_path)
-        .map_err(|_| format!("Missing backup.meta.json in snapshot '{backup_id}'"))?;
-    let meta = parse_meta_json(&meta_raw)?;
-    let has_enc = snap_dir.join("manifest.enc").is_file();
-    let has_plain = snap_dir.join("manifest.json").is_file();
+    let enc_stat = snap_fd.stat_at_nofollow("manifest.enc")?;
+    let plain_stat = snap_fd.stat_at_nofollow("manifest.json")?;
+    if enc_stat.kind == TargetKind::Symlink || plain_stat.kind == TargetKind::Symlink {
+        return Err("Security error: refusing symlinked backup manifest".to_string());
+    }
+    let has_enc = enc_stat.kind == TargetKind::RegularFile;
+    let has_plain = plain_stat.kind == TargetKind::RegularFile;
 
     if meta.encrypted {
-        if has_plain {
+        if has_plain || plain_stat.exists() {
             return Err("Manifest confusion/downgrade detected alongside manifest.enc".to_string());
         }
         let pass = passphrase
@@ -740,8 +750,9 @@ pub fn load_manifest_unlocked(
         let mut salt = [0u8; SALT_LEN];
         salt.copy_from_slice(&salt_vec);
         let key = derive_key_pbkdf2(pass, &salt, PBKDF2_ITERS)?;
-        let enc_bytes = fs::read(snap_dir.join("manifest.enc"))
-            .map_err(|_| "Corrupt encrypted backup: missing manifest.enc".to_string())?;
+        let enc_bytes = snap_fd
+            .read_file_to_vec_nofollow("manifest.enc")
+            .map_err(|_| "Corrupt encrypted backup: missing or unsafe manifest.enc".to_string())?;
         let aad_ctx = format!("NVBK-MANIFEST:{}", meta.id);
         let pt_bytes = decrypt_bytes_authenticated(&enc_bytes, &key, &salt, aad_ctx.as_bytes())?;
         let manifest_str = String::from_utf8(pt_bytes)
@@ -756,16 +767,18 @@ pub fn load_manifest_unlocked(
         }
         Ok(parsed)
     } else {
-        if has_enc {
+        if has_enc || enc_stat.exists() {
             return Err(
                 "Encrypted manifest present while metadata claims unencrypted (downgrade tampering)"
                     .to_string(),
             );
         }
-        let manifest_bytes = fs::read(snap_dir.join("manifest.json"))
-            .map_err(|_| format!("Missing manifest.json in snapshot '{backup_id}'"))?;
-        let expected_sha = fs::read_to_string(snap_dir.join("manifest.sha256"))
-            .map_err(|_| format!("Missing manifest.sha256 in snapshot '{backup_id}'"))?
+        let manifest_bytes = snap_fd
+            .read_file_to_vec_nofollow("manifest.json")
+            .map_err(|_| format!("Missing or unsafe manifest.json in snapshot '{backup_id}'"))?;
+        let expected_sha = snap_fd
+            .read_file_to_string_nofollow("manifest.sha256")
+            .map_err(|_| format!("Missing or unsafe manifest.sha256 in snapshot '{backup_id}'"))?
             .trim()
             .to_string();
         let actual_sha = sha256_bytes(&manifest_bytes)?;
@@ -786,87 +799,139 @@ pub fn load_manifest_unlocked(
 }
 
 pub fn list_backups(dest_dir: &Path) -> Vec<BackupMeta> {
-    let Ok(_shared_lock) = RepoLockGuard::acquire_shared_if_exists(dest_dir) else {
+    let Ok(Some(guard)) = RepoLockGuard::acquire_shared_if_exists(dest_dir) else {
         return Vec::new();
     };
-    list_backups_unlocked(dest_dir)
+    list_backups_in_repo(guard.repo_fd())
 }
 
+#[cfg(test)]
 pub fn list_backups_unlocked(dest_dir: &Path) -> Vec<BackupMeta> {
-    let mut out = Vec::new();
-    let snaps = snapshots_dir(dest_dir);
-    if !snaps.is_dir() {
-        return out;
-    }
+    let Ok(repo_fd) = open_repo_dir_nofollow(dest_dir) else {
+        return Vec::new();
+    };
+    list_backups_in_repo(&repo_fd)
+}
 
-    if let Ok(rd) = fs::read_dir(&snaps) {
-        for entry in rd.filter_map(Result::ok) {
-            let fname = entry.file_name().to_string_lossy().to_string();
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            if let Some(id_rest) = fname.strip_prefix(".staging-") {
-                out.push(BackupMeta {
-                    id: id_rest.to_string(),
-                    timestamp: 0,
-                    mode: "Staging".to_string(),
-                    status: "Interrupted".to_string(),
-                    integrity_state: "Incomplete".to_string(),
-                    encrypted: false,
-                    salt_hex: String::new(),
-                    file_count: 0,
-                    total_bytes: 0,
-                    stored_new_bytes: 0,
-                    reused_bytes: 0,
-                    parent_id: String::new(),
-                    source_roots: Vec::new(),
-                });
-                continue;
-            }
-            let meta_path = path.join("backup.meta.json");
-            if let Ok(raw) = fs::read_to_string(&meta_path) {
-                match parse_meta_json(&raw) {
-                    Ok(mut meta) => {
-                        if !meta.encrypted {
-                            if path.join("manifest.enc").is_file() {
-                                meta.integrity_state = "Corrupted".to_string();
-                            } else if let (Ok(mbytes), Ok(exp)) = (
-                                fs::read(path.join("manifest.json")),
-                                fs::read_to_string(path.join("manifest.sha256")),
-                            ) {
-                                if sha256_bytes(&mbytes).ok().as_deref() != Some(exp.trim()) {
-                                    meta.integrity_state = "Corrupted".to_string();
-                                }
-                            } else {
-                                meta.integrity_state = "Corrupted".to_string();
-                            }
-                        } else if !path.join("manifest.enc").is_file()
-                            || path.join("manifest.json").is_file()
+pub fn list_backups_in_repo(repo_fd: &DirFd) -> Vec<BackupMeta> {
+    let mut out = Vec::new();
+    let Ok(Some(snaps_fd)) = repo_fd.try_open_subdir_nofollow("snapshots") else {
+        return out;
+    };
+    let Ok(names) = snaps_fd.read_dir_names() else {
+        return out;
+    };
+
+    for fname in names {
+        let Ok(entry_st) = snaps_fd.stat_at_nofollow(&fname) else {
+            continue;
+        };
+        if entry_st.kind != TargetKind::Directory {
+            continue;
+        }
+        if let Some(id_rest) = fname.strip_prefix(".staging-") {
+            out.push(BackupMeta {
+                id: id_rest.to_string(),
+                timestamp: 0,
+                mode: "Staging".to_string(),
+                status: "Interrupted".to_string(),
+                integrity_state: "Incomplete".to_string(),
+                encrypted: false,
+                salt_hex: String::new(),
+                file_count: 0,
+                total_bytes: 0,
+                stored_new_bytes: 0,
+                reused_bytes: 0,
+                parent_id: String::new(),
+                source_roots: Vec::new(),
+            });
+            continue;
+        }
+        if !is_valid_backup_id(&fname) {
+            continue;
+        }
+        let Ok(snap_fd) = snaps_fd.open_subdir_nofollow(&fname) else {
+            continue;
+        };
+        if let Ok(raw) = snap_fd.read_file_to_string_nofollow("backup.meta.json") {
+            match parse_meta_json(&raw) {
+                Ok(mut meta) => {
+                    let enc_st = snap_fd
+                        .stat_at_nofollow("manifest.enc")
+                        .ok()
+                        .map(|s| s.kind);
+                    let plain_st = snap_fd
+                        .stat_at_nofollow("manifest.json")
+                        .ok()
+                        .map(|s| s.kind);
+                    let sha_st = snap_fd
+                        .stat_at_nofollow("manifest.sha256")
+                        .ok()
+                        .map(|s| s.kind);
+
+                    if meta.id != fname {
+                        meta.integrity_state = "Corrupted".to_string();
+                    } else if !meta.encrypted {
+                        if enc_st != Some(TargetKind::Missing)
+                            || plain_st != Some(TargetKind::RegularFile)
+                            || sha_st != Some(TargetKind::RegularFile)
                         {
                             meta.integrity_state = "Corrupted".to_string();
+                        } else if let (Ok(mbytes), Ok(exp)) = (
+                            snap_fd.read_file_to_vec_nofollow("manifest.json"),
+                            snap_fd.read_file_to_string_nofollow("manifest.sha256"),
+                        ) {
+                            if sha256_bytes(&mbytes).ok().as_deref() != Some(exp.trim()) {
+                                meta.integrity_state = "Corrupted".to_string();
+                            }
+                        } else {
+                            meta.integrity_state = "Corrupted".to_string();
                         }
-                        out.push(meta);
+                    } else if enc_st != Some(TargetKind::RegularFile)
+                        || plain_st != Some(TargetKind::Missing)
+                    {
+                        meta.integrity_state = "Corrupted".to_string();
                     }
-                    Err(_) => {
-                        out.push(BackupMeta {
-                            id: fname,
-                            timestamp: 0,
-                            mode: "Unknown".to_string(),
-                            status: "Corrupted".to_string(),
-                            integrity_state: "Corrupted".to_string(),
-                            encrypted: false,
-                            salt_hex: String::new(),
-                            file_count: 0,
-                            total_bytes: 0,
-                            stored_new_bytes: 0,
-                            reused_bytes: 0,
-                            parent_id: String::new(),
-                            source_roots: Vec::new(),
-                        });
-                    }
+                    out.push(meta);
+                }
+                Err(_) => {
+                    out.push(BackupMeta {
+                        id: fname,
+                        timestamp: 0,
+                        mode: "Unknown".to_string(),
+                        status: "Corrupted".to_string(),
+                        integrity_state: "Corrupted".to_string(),
+                        encrypted: false,
+                        salt_hex: String::new(),
+                        file_count: 0,
+                        total_bytes: 0,
+                        stored_new_bytes: 0,
+                        reused_bytes: 0,
+                        parent_id: String::new(),
+                        source_roots: Vec::new(),
+                    });
                 }
             }
+        } else if snap_fd
+            .stat_at_nofollow("backup.meta.json")
+            .map(|s| s.exists())
+            .unwrap_or(true)
+        {
+            out.push(BackupMeta {
+                id: fname,
+                timestamp: 0,
+                mode: "Unknown".to_string(),
+                status: "Corrupted".to_string(),
+                integrity_state: "Corrupted".to_string(),
+                encrypted: false,
+                salt_hex: String::new(),
+                file_count: 0,
+                total_bytes: 0,
+                stored_new_bytes: 0,
+                reused_bytes: 0,
+                parent_id: String::new(),
+                source_roots: Vec::new(),
+            });
         }
     }
 
@@ -874,16 +939,126 @@ pub fn list_backups_unlocked(dest_dir: &Path) -> Vec<BackupMeta> {
     out
 }
 
-fn validate_symlink_within_scope(link_path: &Path, scope_canon_root: &Path) -> Option<String> {
-    let raw_target = fs::read_link(link_path).ok()?;
-    let resolved = if raw_target.is_absolute() {
-        raw_target.clone()
+fn normalize_target_comps_in_scope(
+    scope_canon_root: &Path,
+    rel_parent_comps: &[String],
+    raw_target: &str,
+) -> Option<Vec<String>> {
+    if raw_target.is_empty() || raw_target.contains('\0') {
+        return None;
+    }
+    let raw_path = Path::new(raw_target);
+    let mut comps: Vec<String> = Vec::new();
+    let rel_from_scope: PathBuf = if raw_path.is_absolute() {
+        let mut norm_abs = PathBuf::from("/");
+        for comp in raw_path.components() {
+            match comp {
+                Component::RootDir => {}
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if !norm_abs.pop() {
+                        norm_abs = PathBuf::from("/");
+                    }
+                }
+                Component::Normal(s) => norm_abs.push(s),
+                Component::Prefix(_) => return None,
+            }
+        }
+        norm_abs.strip_prefix(scope_canon_root).ok()?.to_path_buf()
     } else {
-        link_path.parent()?.join(&raw_target)
+        comps.extend(rel_parent_comps.iter().cloned());
+        raw_path.to_path_buf()
     };
-    let canon_target = fs::canonicalize(&resolved).ok()?;
-    if canon_target.starts_with(scope_canon_root) {
-        Some(raw_target.to_string_lossy().to_string())
+
+    for comp in rel_from_scope.components() {
+        match comp {
+            Component::CurDir | Component::RootDir => {}
+            Component::ParentDir => {
+                comps.pop()?;
+            }
+            Component::Normal(s) => {
+                comps.push(s.to_str()?.to_string());
+            }
+            Component::Prefix(_) => return None,
+        }
+    }
+    Some(comps)
+}
+
+fn resolve_target_within_scope_fd(
+    scope_fd: &DirFd,
+    scope_canon_root: &Path,
+    rel_parent_comps: &[String],
+    raw_target: &str,
+) -> bool {
+    let Some(mut cur_comps) =
+        normalize_target_comps_in_scope(scope_canon_root, rel_parent_comps, raw_target)
+    else {
+        return false;
+    };
+    const MAX_SYMLINK_HOPS: usize = 8;
+    for _ in 0..=MAX_SYMLINK_HOPS {
+        if cur_comps.is_empty() {
+            return true;
+        }
+        let mut dir_fd = match scope_fd.try_clone() {
+            Ok(fd) => fd,
+            Err(_) => return false,
+        };
+        let mut jumped = false;
+        let len = cur_comps.len();
+        for idx in 0..len {
+            let name = &cur_comps[idx];
+            let Ok(st) = dir_fd.stat_at_nofollow(name) else {
+                return false;
+            };
+            match st.kind {
+                TargetKind::Missing => return false,
+                TargetKind::Symlink => {
+                    let Ok(next_raw) = dir_fd.read_link_at(name) else {
+                        return false;
+                    };
+                    let parent_slice = &cur_comps[..idx];
+                    let Some(mut next_comps) =
+                        normalize_target_comps_in_scope(scope_canon_root, parent_slice, &next_raw)
+                    else {
+                        return false;
+                    };
+                    next_comps.extend_from_slice(&cur_comps[idx + 1..]);
+                    cur_comps = next_comps;
+                    jumped = true;
+                    break;
+                }
+                TargetKind::Directory => {
+                    if idx + 1 < len {
+                        let Ok(sub) = dir_fd.open_subdir_nofollow(name) else {
+                            return false;
+                        };
+                        dir_fd = sub;
+                    }
+                }
+                TargetKind::RegularFile | TargetKind::Special => {
+                    return idx + 1 == len;
+                }
+            }
+        }
+        if !jumped {
+            return true;
+        }
+    }
+    false
+}
+
+fn validate_symlink_within_scope_fd(
+    dir_fd: &DirFd,
+    link_name: &str,
+    scope_fd: &DirFd,
+    scope_canon_root: &Path,
+    rel_parent_comps: &[String],
+) -> Option<String> {
+    let raw_target = dir_fd.read_link_at(link_name).ok()?;
+    if resolve_target_within_scope_fd(scope_fd, scope_canon_root, rel_parent_comps, &raw_target) {
+        Some(raw_target)
     } else {
         None
     }
@@ -902,111 +1077,99 @@ struct ScannedItem {
     link_target: String,
 }
 
-fn collect_source_entries(
+#[allow(clippy::too_many_arguments)]
+fn collect_source_entries_dir(
     root_idx: usize,
     rel_within_root: Vec<String>,
-    src_item: &Path,
+    dir_fd: &DirFd,
+    scope_fd: &DirFd,
+    cur_canon: &Path,
     scope_canon: &Path,
     rel_prefix: &str,
     entries: &mut Vec<ScannedItem>,
     skipped_symlinks: &mut u64,
 ) -> Result<(), String> {
-    let meta = fs::symlink_metadata(src_item)
-        .map_err(|e| format!("stat {} failed: {e}", src_item.display()))?;
-    let ftype = meta.file_type();
-    let mode = meta.permissions().mode() & 0o7777;
-    let mtime_secs = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
-    if ftype.is_symlink() {
-        if let Some(target_str) = validate_symlink_within_scope(src_item, scope_canon) {
-            entries.push(ScannedItem {
-                root_idx,
-                rel_within_root,
-                src_path: src_item.to_path_buf(),
-                rel_path: rel_prefix.to_string(),
-                original_path: src_item.to_string_lossy().to_string(),
-                kind: EntryKind::Symlink,
-                size: 0,
-                mode,
-                mtime: mtime_secs,
-                link_target: target_str,
-            });
+    let names = dir_fd.read_dir_names()?;
+    for cname in names {
+        let st = dir_fd.stat_at_nofollow(&cname)?;
+        let item_path = cur_canon.join(&cname);
+        let next_rel = if rel_prefix.is_empty() {
+            cname.clone()
         } else {
-            // Never follow or archive symlinks escaping the selected backup scope.
-            *skipped_symlinks += 1;
-        }
-        return Ok(());
-    }
+            format!("{rel_prefix}/{cname}")
+        };
+        let mut next_comps = rel_within_root.clone();
+        next_comps.push(cname.clone());
+        let mtime_secs = u64::try_from(st.mtime_sec).unwrap_or(0);
 
-    if ftype.is_file() {
-        entries.push(ScannedItem {
-            root_idx,
-            rel_within_root,
-            src_path: src_item.to_path_buf(),
-            rel_path: rel_prefix.to_string(),
-            original_path: src_item.to_string_lossy().to_string(),
-            kind: EntryKind::File,
-            size: meta.len(),
-            mode,
-            mtime: mtime_secs,
-            link_target: String::new(),
-        });
-        return Ok(());
-    }
-
-    if ftype.is_dir() {
-        entries.push(ScannedItem {
-            root_idx,
-            rel_within_root: rel_within_root.clone(),
-            src_path: src_item.to_path_buf(),
-            rel_path: rel_prefix.to_string(),
-            original_path: src_item.to_string_lossy().to_string(),
-            kind: EntryKind::Directory,
-            size: 0,
-            mode,
-            mtime: mtime_secs,
-            link_target: String::new(),
-        });
-        let mut children: Vec<PathBuf> = fs::read_dir(src_item)
-            .map_err(|e| format!("read_dir {} failed: {e}", src_item.display()))?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .collect();
-        children.sort();
-        for child in children {
-            let cname = child
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if cname.is_empty() {
-                continue;
+        match st.kind {
+            TargetKind::Missing | TargetKind::Special => {}
+            TargetKind::Symlink => {
+                if let Some(target_str) = validate_symlink_within_scope_fd(
+                    dir_fd,
+                    &cname,
+                    scope_fd,
+                    scope_canon,
+                    &rel_within_root,
+                ) {
+                    entries.push(ScannedItem {
+                        root_idx,
+                        rel_within_root: next_comps,
+                        src_path: item_path.clone(),
+                        rel_path: next_rel,
+                        original_path: item_path.to_string_lossy().to_string(),
+                        kind: EntryKind::Symlink,
+                        size: 0,
+                        mode: st.mode,
+                        mtime: mtime_secs,
+                        link_target: target_str,
+                    });
+                } else {
+                    *skipped_symlinks += 1;
+                }
             }
-            let next_rel = if rel_prefix.is_empty() {
-                cname.clone()
-            } else {
-                format!("{rel_prefix}/{cname}")
-            };
-            let mut next_comps = rel_within_root.clone();
-            next_comps.push(cname);
-            collect_source_entries(
-                root_idx,
-                next_comps,
-                &child,
-                scope_canon,
-                &next_rel,
-                entries,
-                skipped_symlinks,
-            )?;
+            TargetKind::RegularFile => {
+                entries.push(ScannedItem {
+                    root_idx,
+                    rel_within_root: next_comps,
+                    src_path: item_path.clone(),
+                    rel_path: next_rel,
+                    original_path: item_path.to_string_lossy().to_string(),
+                    kind: EntryKind::File,
+                    size: st.size,
+                    mode: st.mode,
+                    mtime: mtime_secs,
+                    link_target: String::new(),
+                });
+            }
+            TargetKind::Directory => {
+                let child_fd = dir_fd.open_subdir_nofollow(&cname)?;
+                entries.push(ScannedItem {
+                    root_idx,
+                    rel_within_root: next_comps.clone(),
+                    src_path: item_path.clone(),
+                    rel_path: next_rel.clone(),
+                    original_path: item_path.to_string_lossy().to_string(),
+                    kind: EntryKind::Directory,
+                    size: 0,
+                    mode: st.mode,
+                    mtime: mtime_secs,
+                    link_target: String::new(),
+                });
+                collect_source_entries_dir(
+                    root_idx,
+                    next_comps,
+                    &child_fd,
+                    scope_fd,
+                    &item_path,
+                    scope_canon,
+                    &next_rel,
+                    entries,
+                    skipped_symlinks,
+                )?;
+            }
         }
-        return Ok(());
     }
-
-    // Explicitly skip special/dangerous files (FIFOs, Unix sockets, device nodes) without opening.
     Ok(())
 }
 
@@ -1047,14 +1210,12 @@ pub fn run_backup_with_hook(
         return Err(detail);
     }
 
-    let _repo_lock = RepoLockGuard::acquire(dest_dir)?;
+    let repo_lock = RepoLockGuard::acquire(dest_dir)?;
 
     let encrypted = passphrase.map(|p| !p.is_empty()).unwrap_or(false);
 
-    fs::create_dir_all(snapshots_dir(dest_dir))
-        .and_then(|_| fs::create_dir_all(blobs_dir(dest_dir)))
-        .map_err(|e| format!("Failed creating backup repository directories: {e}"))?;
-    let blobs_root_fd = DirFd::open_root(&blobs_dir(dest_dir))?;
+    let snaps_fd = repo_lock.repo_fd().mkdir_and_open_nofollow("snapshots")?;
+    let blobs_root_fd = repo_lock.repo_fd().mkdir_and_open_nofollow("blobs")?;
 
     // Check prior completed backup for incremental deduplication (lock already held exclusively).
     // When encrypted, reuse the compatible parent snapshot's PBKDF2 salt so deduplicated encrypted
@@ -1063,14 +1224,14 @@ pub fn run_backup_with_hook(
     let mut parent_id = String::new();
     let mut parent_salt: Option<[u8; SALT_LEN]> = None;
     if mode == BackupMode::Incremental {
-        let existing = list_backups_unlocked(dest_dir);
+        let existing = list_backups_in_repo(repo_lock.repo_fd());
         if let Some(prev_meta) = existing
             .iter()
             .find(|m| m.status == "Completed" && m.integrity_state != "Corrupted")
         {
             if prev_meta.encrypted == encrypted {
                 if let Ok(prev_manifest) =
-                    load_manifest_unlocked(dest_dir, &prev_meta.id, passphrase)
+                    load_manifest_in_repo(repo_lock.repo_fd(), &prev_meta.id, passphrase)
                 {
                     if encrypted {
                         if let Some(sv) =
@@ -1115,33 +1276,39 @@ pub fn run_backup_with_hook(
     let mut root_tags: BTreeMap<String, usize> = BTreeMap::new();
 
     for src in sources {
+        if is_forbidden_backup_path(src) {
+            return Err(format!("Refusing forbidden backup source path '{src}'"));
+        }
         let p = Path::new(src);
-        let meta =
-            fs::symlink_metadata(p).map_err(|e| format!("Source '{}' unavailable: {e}", src))?;
-        if meta.file_type().is_symlink() {
+        let parent = p
+            .parent()
+            .ok_or_else(|| format!("Source '{}' has no parent directory", src))?;
+        let fname = p
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .ok_or_else(|| format!("Invalid source filename '{}'", src))?;
+
+        let parent_fd = open_anchored_abs_dir(parent, false)?;
+        let st = parent_fd.stat_at_nofollow(&fname)?;
+        if !st.exists() {
+            return Err(format!("Source '{}' unavailable", src));
+        }
+        if st.kind == TargetKind::Symlink {
             return Err(format!(
                 "Refusing top-level symbolic link source '{}' (safety policy)",
                 src
             ));
         }
+
         let canon = fs::canonicalize(p)
             .map_err(|e| format!("Cannot canonicalize source '{}': {e}", src))?;
+        if is_forbidden_backup_path(&canon.to_string_lossy()) {
+            return Err(format!(
+                "Canonical source '{}' resolves to forbidden system directory",
+                src
+            ));
+        }
         canon_roots.push(canon.to_string_lossy().to_string());
-
-        let (root_fd, init_comps) = if canon.is_dir() {
-            (DirFd::open_root(&canon)?, Vec::new())
-        } else {
-            let parent = canon
-                .parent()
-                .ok_or_else(|| format!("Source '{}' has no parent directory", src))?;
-            let fname = canon
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .ok_or_else(|| format!("Invalid source filename '{}'", src))?;
-            (DirFd::open_root(parent)?, vec![fname])
-        };
-        let root_idx = root_fds.len();
-        root_fds.push(root_fd);
 
         let base_tag = sanitize_root_tag(&canon);
         let count = root_tags.entry(base_tag.clone()).or_insert(0);
@@ -1152,21 +1319,67 @@ pub fn run_backup_with_hook(
         };
         *count += 1;
 
-        collect_source_entries(
-            root_idx,
-            init_comps,
-            &canon,
-            &canon,
-            &rel_root,
-            &mut scanned,
-            &mut skipped_symlinks,
-        )?;
+        match st.kind {
+            TargetKind::Directory => {
+                let dir_fd = parent_fd.open_subdir_nofollow(&fname)?;
+                let root_idx = root_fds.len();
+                let scope_fd = dir_fd.try_clone()?;
+                root_fds.push(dir_fd);
+                let dir_fd_ref = &root_fds[root_idx];
+                let mtime_secs = u64::try_from(st.mtime_sec).unwrap_or(0);
+                scanned.push(ScannedItem {
+                    root_idx,
+                    rel_within_root: Vec::new(),
+                    src_path: canon.clone(),
+                    rel_path: rel_root.clone(),
+                    original_path: canon.to_string_lossy().to_string(),
+                    kind: EntryKind::Directory,
+                    size: 0,
+                    mode: st.mode,
+                    mtime: mtime_secs,
+                    link_target: String::new(),
+                });
+                collect_source_entries_dir(
+                    root_idx,
+                    Vec::new(),
+                    dir_fd_ref,
+                    &scope_fd,
+                    &canon,
+                    &canon,
+                    &rel_root,
+                    &mut scanned,
+                    &mut skipped_symlinks,
+                )?;
+            }
+            TargetKind::RegularFile => {
+                let root_idx = root_fds.len();
+                root_fds.push(parent_fd);
+                let mtime_secs = u64::try_from(st.mtime_sec).unwrap_or(0);
+                scanned.push(ScannedItem {
+                    root_idx,
+                    rel_within_root: vec![fname],
+                    src_path: canon.clone(),
+                    rel_path: rel_root,
+                    original_path: canon.to_string_lossy().to_string(),
+                    kind: EntryKind::File,
+                    size: st.size,
+                    mode: st.mode,
+                    mtime: mtime_secs,
+                    link_target: String::new(),
+                });
+            }
+            _ => {
+                return Err(format!(
+                    "Refusing unsupported special file source '{}'",
+                    src
+                ));
+            }
+        }
     }
 
     let backup_id = generate_backup_id();
-    let staging_dir = snapshots_dir(dest_dir).join(format!(".staging-{backup_id}"));
-    fs::create_dir_all(&staging_dir)
-        .map_err(|e| format!("Failed creating staging directory: {e}"))?;
+    let staging_name = format!(".staging-{backup_id}");
+    let staging_fd = snaps_fd.mkdir_and_open_nofollow(&staging_name)?;
 
     let mut manifest_entries = Vec::with_capacity(scanned.len());
     let mut total_bytes = 0u64;
@@ -1374,25 +1587,23 @@ pub fn run_backup_with_hook(
     let meta_json = meta_to_json_str(&meta);
     let manifest_json = manifest_to_json_str(&manifest);
 
-    write_and_sync_file(&staging_dir.join("backup.meta.json"), meta_json.as_bytes())?;
+    staging_fd.write_and_sync_file_excl("backup.meta.json", 0o600, meta_json.as_bytes())?;
 
     if let Some(ref k) = key {
         let aad_ctx = format!("NVBK-MANIFEST:{backup_id}");
         let enc_manifest =
             encrypt_bytes_authenticated(manifest_json.as_bytes(), k, &salt, aad_ctx.as_bytes())?;
-        write_and_sync_file(&staging_dir.join("manifest.enc"), &enc_manifest)?;
+        staging_fd.write_and_sync_file_excl("manifest.enc", 0o600, &enc_manifest)?;
     } else {
         let m_sha = sha256_bytes(manifest_json.as_bytes())?;
-        write_and_sync_file(&staging_dir.join("manifest.json"), manifest_json.as_bytes())?;
-        write_and_sync_file(&staging_dir.join("manifest.sha256"), m_sha.as_bytes())?;
+        staging_fd.write_and_sync_file_excl("manifest.json", 0o600, manifest_json.as_bytes())?;
+        staging_fd.write_and_sync_file_excl("manifest.sha256", 0o600, m_sha.as_bytes())?;
     }
-    DirFd::open_root(&staging_dir)?.sync_dir()?;
+    staging_fd.sync_dir()?;
+    drop(staging_fd);
 
-    let snaps_dir = snapshots_dir(dest_dir);
-    let final_snap_dir = snaps_dir.join(&backup_id);
-    fs::rename(&staging_dir, &final_snap_dir)
-        .map_err(|e| format!("commit backup snapshot failed: {e}"))?;
-    DirFd::open_root(&snaps_dir)?.sync_dir()?;
+    snaps_fd.rename_file(&staging_name, &backup_id, false)?;
+    snaps_fd.sync_dir()?;
 
     Ok(BackupRunResult {
         meta,
@@ -1403,8 +1614,18 @@ pub fn run_backup_with_hook(
 }
 
 pub fn verify_backup(dest_dir: &Path, backup_id: &str, passphrase: Option<&str>) -> VerifyResult {
-    let _shared_lock = match RepoLockGuard::acquire_shared_if_exists(dest_dir) {
-        Ok(g) => g,
+    let shared_lock = match RepoLockGuard::acquire_shared_if_exists(dest_dir) {
+        Ok(Some(g)) => g,
+        Ok(None) => {
+            return VerifyResult {
+                backup_id: backup_id.to_string(),
+                valid: false,
+                state: "Failed".to_string(),
+                checked_files: 0,
+                failed_files: Vec::new(),
+                detail: format!("Backup snapshot '{backup_id}' does not exist"),
+            };
+        }
         Err(e) => {
             return VerifyResult {
                 backup_id: backup_id.to_string(),
@@ -1416,15 +1637,37 @@ pub fn verify_backup(dest_dir: &Path, backup_id: &str, passphrase: Option<&str>)
             };
         }
     };
-    verify_backup_unlocked(dest_dir, backup_id, passphrase)
+    verify_backup_in_repo(shared_lock.repo_fd(), backup_id, passphrase)
 }
 
+#[cfg(test)]
 pub fn verify_backup_unlocked(
     dest_dir: &Path,
     backup_id: &str,
     passphrase: Option<&str>,
 ) -> VerifyResult {
-    let manifest = match load_manifest_unlocked(dest_dir, backup_id, passphrase) {
+    let repo_fd = match open_repo_dir_nofollow(dest_dir) {
+        Ok(fd) => fd,
+        Err(e) => {
+            return VerifyResult {
+                backup_id: backup_id.to_string(),
+                valid: false,
+                state: "Failed".to_string(),
+                checked_files: 0,
+                failed_files: Vec::new(),
+                detail: e,
+            };
+        }
+    };
+    verify_backup_in_repo(&repo_fd, backup_id, passphrase)
+}
+
+pub fn verify_backup_in_repo(
+    repo_fd: &DirFd,
+    backup_id: &str,
+    passphrase: Option<&str>,
+) -> VerifyResult {
+    let manifest = match load_manifest_in_repo(repo_fd, backup_id, passphrase) {
         Ok(m) => m,
         Err(e) => {
             return VerifyResult {
@@ -1479,7 +1722,7 @@ pub fn verify_backup_unlocked(
         None
     };
 
-    let blobs_root_fd = match DirFd::open_root(&blobs_dir(dest_dir)) {
+    let blobs_root_fd = match repo_fd.open_subdir_nofollow("blobs") {
         Ok(fd) => fd,
         Err(e) => {
             return VerifyResult {
@@ -1559,10 +1802,24 @@ pub fn discard_interrupted_staging(dest_dir: &Path, backup_id: &str) -> Result<(
     if !is_valid_backup_id(backup_id) {
         return Err("Invalid staging backup ID".to_string());
     }
-    let _repo_lock = RepoLockGuard::acquire(dest_dir)?;
-    let stage = snapshots_dir(dest_dir).join(format!(".staging-{backup_id}"));
-    if !stage.is_dir() {
-        return Err("Staging directory not found".to_string());
+    let repo_lock = RepoLockGuard::acquire(dest_dir)?;
+    let snaps_fd = repo_lock.repo_fd().open_subdir_nofollow("snapshots")?;
+    let staging_name = format!(".staging-{backup_id}");
+    let stage_fd = snaps_fd
+        .open_subdir_nofollow(&staging_name)
+        .map_err(|_| "Staging directory not found or unsafe symlink".to_string())?;
+    for fname in stage_fd.read_dir_names()? {
+        let st = stage_fd.stat_at_nofollow(&fname)?;
+        if st.kind == TargetKind::Symlink {
+            return Err(format!(
+                "Security error: refusing symlink '{fname}' inside staging directory"
+            ));
+        }
+        if st.kind == TargetKind::RegularFile {
+            stage_fd.unlink_file(&fname)?;
+        }
     }
-    fs::remove_dir_all(&stage).map_err(|e| format!("remove staging failed: {e}"))
+    drop(stage_fd);
+    snaps_fd.unlink_empty_subdir(&staging_name)?;
+    snaps_fd.sync_dir()
 }

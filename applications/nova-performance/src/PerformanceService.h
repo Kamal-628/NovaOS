@@ -60,6 +60,7 @@ public:
 
     // Exposed cleanly so tests can swap custom system D-Bus power daemons
     QDBusConnection serviceBus() const { return m_serviceBus; }
+    nova::appkit::PolkitHelper* polkitHelper() { return &m_polkit; }
 
 private:
     QString resolvePerfdBinary() const;

@@ -1,7 +1,9 @@
 #include <QCoreApplication>
-#include <QDir>
-#include <QLockFile>
-#include <QStandardPaths>
+
+#include <cstdio>
+#include <memory>
+
+#include <nova/appkit/NovaRuntimePaths.h>
 
 #include "BackupService.h"
 
@@ -9,16 +11,16 @@ int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("nova-backup-daemon"));
 
-    QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-    if (runtimeDir.isEmpty()) {
-        runtimeDir = QDir::tempPath();
-    }
-    QDir().mkpath(runtimeDir);
-
-    QLockFile instanceLock(QDir(runtimeDir).filePath(QStringLiteral("nova-backup-daemon.lock")));
-    instanceLock.setStaleLockTime(0);
-    if (!instanceLock.tryLock(0)) {
-        return 0;
+    std::unique_ptr<nova::appkit::PrivateRuntimeLock> instanceLock;
+    bool alreadyRunning = false;
+    QString lockErr;
+    if (!nova::appkit::acquirePrivateRuntimeLock(
+            QStringLiteral("nova-backup-daemon"), instanceLock, alreadyRunning, lockErr)) {
+        if (alreadyRunning) {
+            return 0;
+        }
+        std::fprintf(stderr, "nova-backup-daemon: %s\n", qPrintable(lockErr));
+        return 1;
     }
 
     nova::backup::BackupService service;

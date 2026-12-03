@@ -186,6 +186,7 @@ EXPECTED_BINS=(
     nova-updater
     nova-updater-daemon
     nova-updaterd
+    nova-wayland-session
 )
 
 for bin in "${EXPECTED_BINS[@]}"; do
@@ -305,6 +306,86 @@ done
 if [[ ! -f "${STAGE_ROOT}/share/novaos/brand-tokens.json" ]]; then
     fail "Missing brand tokens: ${STAGE_ROOT}/share/novaos/brand-tokens.json"
 fi
+
+# Verify Phase 8.2B-2 system integration assets
+EXPECTED_DBUS_SERVICES=(
+    org.novaos.Backup1.service
+    org.novaos.Performance1.service
+    org.novaos.Security1.service
+    org.novaos.Updater1.service
+    org.novaos.Shell1.service
+    org.novaos.Settings1.service
+)
+for ds in "${EXPECTED_DBUS_SERVICES[@]}"; do
+    if [[ ! -f "${STAGE_ROOT}/share/dbus-1/services/${ds}" ]]; then
+        fail "Missing D-Bus activation file: ${STAGE_ROOT}/share/dbus-1/services/${ds}"
+    fi
+done
+for dp in \
+    "${STAGE_ROOT}/share/dbus-1/session.d/org.novaos.Daemons.conf" \
+    "${STAGE_ROOT}/share/dbus-1/system.d/org.novaos.SystemReservation.conf"; do
+    if [[ ! -f "${dp}" ]]; then
+        fail "Missing D-Bus policy file: ${dp}"
+    fi
+done
+
+EXPECTED_POLKIT_POLICIES=(
+    org.novaos.backup.policy
+    org.novaos.performance.policy
+    org.novaos.security.policy
+    org.novaos.updater.policy
+)
+for pp in "${EXPECTED_POLKIT_POLICIES[@]}"; do
+    if [[ ! -f "${STAGE_ROOT}/share/polkit-1/actions/${pp}" ]]; then
+        fail "Missing Polkit policy: ${STAGE_ROOT}/share/polkit-1/actions/${pp}"
+    fi
+done
+
+EXPECTED_SYSTEMD_USER=(
+    nova-backup-daemon.service
+    nova-performance-daemon.service
+    nova-security-daemon.service
+    nova-updater-daemon.service
+    nova-kwin-wayland.service
+    nova-shell.service
+    nova-session.target
+)
+for su in "${EXPECTED_SYSTEMD_USER[@]}"; do
+    if [[ ! -f "${STAGE_ROOT}/lib/systemd/user/${su}" ]]; then
+        fail "Missing systemd user unit: ${STAGE_ROOT}/lib/systemd/user/${su}"
+    fi
+done
+
+for sys_cfg in \
+    "${STAGE_ROOT}/lib/tmpfiles.d/novaos.conf" \
+    "${STAGE_ROOT}/lib/sddm/sddm.conf.d/90-nova-wayland.conf" \
+    "${STAGE_ROOT}/share/wayland-sessions/nova-wayland.desktop" \
+    "${STAGE_ROOT}/share/selinux/packages/nova/nova_os.te" \
+    "${STAGE_ROOT}/share/selinux/packages/nova/nova_os.fc" \
+    "${STAGE_ROOT}/libexec/anaconda/nova-webui-opener" \
+    "${STAGE_ROOT}/share/novaos/installer/install-profiles.json" \
+    "${STAGE_ROOT}/share/cockpit/branding/nova/branding.css" \
+    "${STAGE_ROOT}/share/cockpit/branding/nova/logo.svg"; do
+    if [[ ! -e "${sys_cfg}" ]]; then
+        fail "Missing system/installer integration file: ${sys_cfg}"
+    fi
+done
+if [[ ! -x "${STAGE_ROOT}/libexec/anaconda/nova-webui-opener" ]]; then
+    fail "Installer opener not executable: ${STAGE_ROOT}/libexec/anaconda/nova-webui-opener"
+fi
+
+if [[ "${PREFIX}" = "/usr" ]]; then
+    SYSCONF_BASE="${STAGING_DESTDIR}/etc"
+else
+    SYSCONF_BASE="${STAGE_ROOT}/etc"
+fi
+for ac in \
+    "${SYSCONF_BASE}/anaconda/conf.d/90-nova-installer.conf" \
+    "${SYSCONF_BASE}/anaconda/profile.d/nova.conf"; do
+    if [[ ! -f "${ac}" ]]; then
+        fail "Missing Anaconda config file: ${ac}"
+    fi
+done
 
 DOC_DIR=""
 for candidate in "${STAGE_ROOT}/share/doc/NovaOS" "${STAGE_ROOT}/share/doc/novaos"; do

@@ -25,9 +25,18 @@ add_test(NAME tst_kwin_bridge COMMAND tst_kwin_bridge)
 set_tests_properties(tst_kwin_bridge PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 qt_add_executable(tst_app_ecosystem tst_app_ecosystem.cpp)
+target_compile_definitions(tst_app_ecosystem PRIVATE
+    NOVA_QML_IMPORT_DIR="${CMAKE_BINARY_DIR}/qml"
+    NOVA_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
 target_link_libraries(tst_app_ecosystem PRIVATE
     Qt6::Test
+    Qt6::Quick
+    Qt6::QuickControls2
+    NovaDesignSystem
+    NovaDesignSystemplugin
     NovaAppKit
+    NovaAppKitplugin
     NovaSettingsLib
     NovaFinderLib
     NovaTerminalLib
@@ -170,6 +179,16 @@ target_link_libraries(tst_staging PRIVATE
 nova_apply_compiler_options(tst_staging)
 add_test(NAME tst_staging COMMAND tst_staging)
 set_tests_properties(tst_staging PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(tst_polkit_hardening tst_polkit_hardening.cpp)
+target_link_libraries(tst_polkit_hardening PRIVATE
+    Qt6::Test
+    Qt6::DBus
+    NovaAppKit
+)
+nova_apply_compiler_options(tst_polkit_hardening)
+add_test(NAME tst_polkit_hardening COMMAND tst_polkit_hardening)
+set_tests_properties(tst_polkit_hardening PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 find_package(GTest QUIET)
 if(GTest_FOUND)

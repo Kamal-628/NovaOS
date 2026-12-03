@@ -380,6 +380,21 @@ void SecurityService::enrichAssessmentJson(QString& json) {
             fw.insert(QStringLiteral("ports"), QJsonArray::fromStringList(ports));
         }
         root.insert(QStringLiteral("firewall"), fw);
+    } else if (m_systemBus.isConnected() && m_systemBus.interface() != nullptr) {
+        QJsonObject fw = root.value(QStringLiteral("firewall")).toObject();
+        if (fw.value(QStringLiteral("running")).toBool() ||
+            fw.value(QStringLiteral("state")).toString() == QLatin1String("Enabled")) {
+            fw.insert(QStringLiteral("state"), QStringLiteral("Unavailable"));
+            fw.insert(QStringLiteral("running"), false);
+            fw.insert(QStringLiteral("detail"),
+                      QStringLiteral("org.fedoraproject.FirewallD1 is not registered on system D-Bus"));
+            fw.insert(QStringLiteral("source"), QStringLiteral("org.fedoraproject.FirewallD1 (D-Bus)"));
+            fw.insert(QStringLiteral("activeZones"), QJsonArray());
+            fw.insert(QStringLiteral("interfaces"), QJsonArray());
+            fw.insert(QStringLiteral("services"), QJsonArray());
+            fw.insert(QStringLiteral("ports"), QJsonArray());
+            root.insert(QStringLiteral("firewall"), fw);
+        }
     }
 
     // 2. XDG Desktop Portal session D-Bus availability check.
@@ -528,15 +543,29 @@ QString SecurityService::prepareSecurityAction(const QString& actionId,
     }
 
     m_polkit.refreshStatus();
-    const auto auth = m_polkit.checkAction(trimmed, false, callerBusName);
-    if (auth == nova::appkit::PolkitHelper::AuthResult::Denied) {
-        errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
-        errorMsgOut = QStringLiteral("Polkit authorization denied for '%1'.").arg(trimmed);
-        return {};
-    }
-    if (auth == nova::appkit::PolkitHelper::AuthResult::ServiceUnavailable) {
-        errorNameOut = QStringLiteral("org.novaos.Security1.Error.PolkitUnavailable");
-        errorMsgOut = QStringLiteral("Polkit authority unavailable: %1").arg(m_polkit.statusSummary());
+    const auto auth = m_polkit.checkCallerAction(trimmed, m_serviceBus, callerBusName, false);
+    if (auth != nova::appkit::PolkitHelper::AuthResult::Authorized) {
+        switch (auth) {
+        case nova::appkit::PolkitHelper::AuthResult::ServiceUnavailable:
+            errorNameOut = QStringLiteral("org.novaos.Security1.Error.PolkitUnavailable");
+            errorMsgOut = QStringLiteral("Polkit authority unavailable: %1").arg(m_polkit.statusSummary());
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::CallerIdentityInvalid:
+            errorNameOut = QStringLiteral("org.novaos.Security1.Error.InvalidCaller");
+            errorMsgOut = m_polkit.lastAuthError().isEmpty()
+                              ? QStringLiteral("Caller D-Bus identity could not be verified.")
+                              : m_polkit.lastAuthError();
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::NeedsAuthOrAuthorized:
+            errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
+            errorMsgOut = QStringLiteral("Polkit authentication challenge required for '%1'.").arg(trimmed);
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::Denied:
+        default:
+            errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
+            errorMsgOut = QStringLiteral("Polkit authorization denied for '%1'.").arg(trimmed);
+            break;
+        }
         return {};
     }
 

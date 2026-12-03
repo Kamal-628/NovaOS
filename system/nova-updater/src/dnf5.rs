@@ -2,9 +2,38 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
+use std::ffi::{c_int, c_short, c_ulong};
 use std::fs;
+use std::io::{self, Read};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const SIGKILL: c_int = 9;
+const POLLIN: c_short = 0x0001;
+const POLLERR: c_short = 0x0008;
+const POLLHUP: c_short = 0x0010;
+const F_GETFL: c_int = 3;
+const F_SETFL: c_int = 4;
+const O_NONBLOCK: c_int = 0o4000;
+
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: c_short,
+    revents: c_short,
+}
+
+extern "C" {
+    fn setpgid(pid: c_int, pgid: c_int) -> c_int;
+    fn kill(pid: c_int, sig: c_int) -> c_int;
+    fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
+    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+}
 
 use crate::json_min::{parse_json, JsonValue};
 
@@ -545,6 +574,18 @@ pub fn parse_rpm_signature_output(success: bool, stdout: &str, stderr: &str) -> 
 }
 
 pub fn verify_rpm_file(rpm_path: &str) -> RpmSignatureResult {
+    verify_rpm_file_with_dirs(
+        rpm_path,
+        crate::safe_cmd::TRUSTED_BIN_DIRS,
+        Duration::from_secs(4),
+    )
+}
+
+pub fn verify_rpm_file_with_dirs(
+    rpm_path: &str,
+    bin_dirs: &[&str],
+    timeout: Duration,
+) -> RpmSignatureResult {
     let p = Path::new(rpm_path);
     if !p.is_absolute()
         || !rpm_path.ends_with(".rpm")
@@ -592,12 +633,28 @@ pub fn verify_rpm_file(rpm_path: &str) -> RpmSignatureResult {
             detail: "Refusing non-canonical or symlink-redirected RPM path".to_string(),
         };
     }
+    let canon_str = canon.to_string_lossy();
+    if !crate::safe_cmd::is_safe_path_argument(&canon_str) {
+        return RpmSignatureResult {
+            state: "InvalidPath".to_string(),
+            valid: false,
+            missing_key: false,
+            detail: "Refusing unsafe RPM filename".to_string(),
+        };
+    }
 
-    let out = Command::new("rpmkeys")
-        .arg("-K")
-        .arg(&canon)
-        .output()
-        .or_else(|_| Command::new("rpm").arg("-K").arg(&canon).output());
+    let run_rpm_tool = |bin_name: &str| -> Result<Output, io::Error> {
+        let mut cmd = crate::safe_cmd::trusted_command_in_dirs(bin_name, bin_dirs)
+            .map_err(|e| io::Error::new(io::ErrorKind::NotFound, e))?;
+        cmd.arg("-K").arg("--").arg(&canon);
+        run_command_with_timeout(cmd, timeout)
+    };
+
+    let out = match run_rpm_tool("rpmkeys") {
+        Ok(o) => Ok(o),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => run_rpm_tool("rpm"),
+        Err(e) => Err(e),
+    };
 
     match out {
         Ok(o) => parse_rpm_signature_output(
@@ -605,6 +662,12 @@ pub fn verify_rpm_file(rpm_path: &str) -> RpmSignatureResult {
             &String::from_utf8_lossy(&o.stdout),
             &String::from_utf8_lossy(&o.stderr),
         ),
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => RpmSignatureResult {
+            state: "TimedOut".to_string(),
+            valid: false,
+            missing_key: false,
+            detail: "RPM signature verification timed out".to_string(),
+        },
         Err(e) => RpmSignatureResult {
             state: "Unavailable".to_string(),
             valid: false,
@@ -614,8 +677,168 @@ pub fn verify_rpm_file(rpm_path: &str) -> RpmSignatureResult {
     }
 }
 
-fn run_dnf5_readonly(args: &[&str]) -> Result<Output, std::io::Error> {
-    let mut cmd = Command::new("dnf5");
+fn read_bounded_pipe_cancellable<R: Read + AsRawFd>(
+    pipe: Option<R>,
+    max_bytes: usize,
+    cancel: Arc<AtomicBool>,
+) -> Vec<u8> {
+    let Some(mut reader) = pipe else {
+        return Vec::new();
+    };
+    let fd = reader.as_raw_fd();
+    let flags = unsafe { fcntl(fd, F_GETFL, 0) };
+    if flags >= 0 {
+        unsafe {
+            let _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        }
+    }
+
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        let mut pfd = PollFd {
+            fd,
+            events: POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { poll(&mut pfd, 1, 25) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if rc == 0 {
+            continue;
+        }
+        if (pfd.revents & POLLIN) != 0 {
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => return buf,
+                    Ok(n) => {
+                        if buf.len() < max_bytes {
+                            let take_n = n.min(max_bytes - buf.len());
+                            buf.extend_from_slice(&chunk[..take_n]);
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => return buf,
+                }
+            }
+        }
+        if (pfd.revents & (POLLHUP | POLLERR)) != 0 {
+            // Drain any final bytes before EOF after hangup.
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => return buf,
+                    Ok(n) => {
+                        if buf.len() < max_bytes {
+                            let take_n = n.min(max_bytes - buf.len());
+                            buf.extend_from_slice(&chunk[..take_n]);
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => return buf,
+                }
+            }
+        }
+    }
+    buf
+}
+
+fn terminate_process_group_and_reap(child: &mut Child) {
+    if let Ok(pgid) = c_int::try_from(child.id()) {
+        if pgid > 1 {
+            unsafe {
+                let _ = kill(-pgid, SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Output, io::Error> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    unsafe {
+        cmd.pre_exec(|| {
+            // Isolate child and descendants into their own process group (pgid == child PID)
+            // so timeout cleanup can SIGKILL the entire tree without affecting nova-updaterd.
+            if setpgid(0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn()?;
+    let out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let out_cancel = Arc::clone(&cancel);
+    let err_cancel = Arc::clone(&cancel);
+    let out_handle = std::thread::spawn(move || {
+        read_bounded_pipe_cancellable(out_pipe, 4 * 1024 * 1024, out_cancel)
+    });
+    let err_handle = std::thread::spawn(move || {
+        read_bounded_pipe_cancellable(err_pipe, 1024 * 1024, err_cancel)
+    });
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                while !(out_handle.is_finished() && err_handle.is_finished())
+                    && Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if !(out_handle.is_finished() && err_handle.is_finished()) {
+                    cancel.store(true, Ordering::Release);
+                }
+                let stdout = out_handle.join().unwrap_or_default();
+                let stderr = err_handle.join().unwrap_or_default();
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    terminate_process_group_and_reap(&mut child);
+                    cancel.store(true, Ordering::Release);
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "Subprocess timed out",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                terminate_process_group_and_reap(&mut child);
+                cancel.store(true, Ordering::Release);
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return Err(e);
+            }
+        }
+    }
+}
+
+fn run_dnf5_readonly_in_dirs(
+    args: &[&str],
+    bin_dirs: &[&str],
+    timeout: Duration,
+) -> Result<Output, io::Error> {
+    let mut cmd = crate::safe_cmd::trusted_command_in_dirs("dnf5", bin_dirs)
+        .map_err(|e| io::Error::new(io::ErrorKind::NotFound, e))?;
     cmd.args(args);
     // Use an unprivileged writable XDG_STATE_HOME only when user state path is read-only.
     let home_state = env::var_os("XDG_STATE_HOME")
@@ -633,11 +856,15 @@ fn run_dnf5_readonly(args: &[&str]) -> Result<Output, std::io::Error> {
         let _ = fs::create_dir_all(&runtime_fallback);
         cmd.env("XDG_STATE_HOME", runtime_fallback);
     }
-    cmd.output()
+    run_command_with_timeout(cmd, timeout)
 }
 
 pub fn collect_dnf_telemetry() -> DnfTelemetry {
-    let ver_out = run_dnf5_readonly(&["--version"]);
+    collect_dnf_telemetry_with_dirs(crate::safe_cmd::TRUSTED_BIN_DIRS, Duration::from_secs(4))
+}
+
+pub fn collect_dnf_telemetry_with_dirs(bin_dirs: &[&str], timeout: Duration) -> DnfTelemetry {
+    let ver_out = run_dnf5_readonly_in_dirs(&["--version"], bin_dirs, timeout);
     let (dnf5_available, dnf5_version, libdnf5_version) = match ver_out {
         Ok(o) if o.status.success() => {
             let (d, l) = parse_dnf5_version_output(&String::from_utf8_lossy(&o.stdout));
@@ -681,39 +908,66 @@ pub fn collect_dnf_telemetry() -> DnfTelemetry {
     };
 
     // 1. Repository trust configuration (enabled + disabled repos; always verified unconditionally)
-    let mut repos = match run_dnf5_readonly(&["-C", "-q", "repo", "info", "--all", "--json"]) {
+    let mut dnf5_locked_or_timed_out = false;
+    let mut repos = match run_dnf5_readonly_in_dirs(
+        &["-C", "-q", "repo", "info", "--all", "--json"],
+        bin_dirs,
+        timeout,
+    ) {
         Ok(o) if o.status.success() => {
             parse_repo_info_json(&String::from_utf8_lossy(&o.stdout)).unwrap_or_default()
         }
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            dnf5_locked_or_timed_out = true;
+            Vec::new()
+        }
         _ => Vec::new(),
     };
-    if repos.is_empty() {
+    if repos.is_empty() && !dnf5_locked_or_timed_out {
         // Fallback to --enabled if disabled repo metadata wasn't cached
-        if let Ok(o) = run_dnf5_readonly(&["-C", "-q", "repo", "info", "--enabled", "--json"]) {
-            if o.status.success() {
+        match run_dnf5_readonly_in_dirs(
+            &["-C", "-q", "repo", "info", "--enabled", "--json"],
+            bin_dirs,
+            timeout,
+        ) {
+            Ok(o) if o.status.success() => {
                 repos =
                     parse_repo_info_json(&String::from_utf8_lossy(&o.stdout)).unwrap_or_default();
             }
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                dnf5_locked_or_timed_out = true;
+            }
+            _ => {}
         }
     }
 
     // 2. Imported OpenPGP public trust keys
-    let gpg_keys = Command::new("rpm")
-        .args([
-            "-qa",
-            "gpg-pubkey",
-            "--qf",
-            "%{NAME}-%{VERSION}-%{RELEASE}\t%{SUMMARY}\n",
-        ])
-        .output()
+    let gpg_keys = crate::safe_cmd::trusted_command_in_dirs("rpm", bin_dirs)
         .ok()
+        .and_then(|mut c| {
+            c.args([
+                "-qa",
+                "gpg-pubkey",
+                "--qf",
+                "%{NAME}-%{VERSION}-%{RELEASE}\t%{SUMMARY}\n",
+            ]);
+            run_command_with_timeout(c, timeout).ok()
+        })
         .filter(|o| o.status.success())
         .map(|o| parse_gpg_keys_output(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default();
 
     // 3. Cached upgrade check first; only query advisories & installed versions when updates exist
-    let (updates, metadata_error, status_state, status_message) =
-        match run_dnf5_readonly(&["-C", "-q", "check-upgrade", "--json"]) {
+    let (updates, metadata_error, status_state, status_message) = if dnf5_locked_or_timed_out {
+        (
+            Vec::new(),
+            "DNF5 repository query timed out (repository lock held or slow metadata)".to_string(),
+            "MetadataUnavailable".to_string(),
+            "DNF5 read-only assessment timed out while repository lock was held".to_string(),
+        )
+    } else {
+        match run_dnf5_readonly_in_dirs(&["-C", "-q", "check-upgrade", "--json"], bin_dirs, timeout)
+        {
             Ok(o) if matches!(o.status.code(), Some(0) | Some(100)) => {
                 let raw_upg = String::from_utf8_lossy(&o.stdout);
                 let empty_installed = HashMap::new();
@@ -741,22 +995,29 @@ pub fn collect_dnf_telemetry() -> DnfTelemetry {
                     preliminary
                 } else {
                     let installed_map = if preliminary.len() <= 120 {
-                        let pkg_names: Vec<&str> =
-                            preliminary.iter().map(|u| u.name.as_str()).collect();
-                        Command::new("rpm")
-                            .args(["-q", "--qf", "%{NAME}\t%{EVR}\n"])
-                            .args(&pkg_names)
-                            .output()
+                        let pkg_names: Vec<&str> = preliminary
+                            .iter()
+                            .map(|u| u.name.as_str())
+                            .filter(|n| !n.is_empty() && !n.starts_with('-'))
+                            .collect();
+                        crate::safe_cmd::trusted_command_in_dirs("rpm", bin_dirs)
                             .ok()
+                            .and_then(|mut c| {
+                                c.args(["-q", "--qf", "%{NAME}\t%{EVR}\n", "--"])
+                                    .args(&pkg_names);
+                                run_command_with_timeout(c, timeout).ok()
+                            })
                             .map(|out| {
                                 parse_installed_rpm_versions(&String::from_utf8_lossy(&out.stdout))
                             })
                             .unwrap_or_default()
                     } else {
-                        Command::new("rpm")
-                            .args(["-qa", "--qf", "%{NAME}\t%{EVR}\n"])
-                            .output()
+                        crate::safe_cmd::trusted_command_in_dirs("rpm", bin_dirs)
                             .ok()
+                            .and_then(|mut c| {
+                                c.args(["-qa", "--qf", "%{NAME}\t%{EVR}\n"]);
+                                run_command_with_timeout(c, timeout).ok()
+                            })
                             .filter(|out| out.status.success())
                             .map(|out| {
                                 parse_installed_rpm_versions(&String::from_utf8_lossy(&out.stdout))
@@ -764,14 +1025,11 @@ pub fn collect_dnf_telemetry() -> DnfTelemetry {
                             .unwrap_or_default()
                     };
 
-                    let sec_advisories = match run_dnf5_readonly(&[
-                        "-C",
-                        "-q",
-                        "advisory",
-                        "list",
-                        "--updates",
-                        "--json",
-                    ]) {
+                    let sec_advisories = match run_dnf5_readonly_in_dirs(
+                        &["-C", "-q", "advisory", "list", "--updates", "--json"],
+                        bin_dirs,
+                        timeout,
+                    ) {
                         Ok(adv_out) if adv_out.status.success() => {
                             parse_advisories_json(&String::from_utf8_lossy(&adv_out.stdout))
                         }
@@ -812,20 +1070,39 @@ pub fn collect_dnf_telemetry() -> DnfTelemetry {
                     },
                 )
             }
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                dnf5_locked_or_timed_out = true;
+                (
+                    Vec::new(),
+                    "DNF5 check-upgrade timed out (repository lock held or slow metadata)"
+                        .to_string(),
+                    "MetadataUnavailable".to_string(),
+                    "DNF5 check-upgrade timed out while repository lock was held".to_string(),
+                )
+            }
             Err(e) => (
                 Vec::new(),
                 e.to_string(),
                 "Error".to_string(),
                 format!("Failed to execute dnf5 check-upgrade: {e}"),
             ),
-        };
+        }
+    };
 
     // 4. Transaction history & interrupted-transaction scan
-    let history = match run_dnf5_readonly(&["-q", "history", "list", "--reverse", "--json"]) {
-        Ok(o) if o.status.success() => {
-            parse_history_json(&String::from_utf8_lossy(&o.stdout)).unwrap_or_default()
+    let history = if dnf5_locked_or_timed_out {
+        Vec::new()
+    } else {
+        match run_dnf5_readonly_in_dirs(
+            &["-q", "history", "list", "--reverse", "--json"],
+            bin_dirs,
+            timeout,
+        ) {
+            Ok(o) if o.status.success() => {
+                parse_history_json(&String::from_utf8_lossy(&o.stdout)).unwrap_or_default()
+            }
+            _ => Vec::new(),
         }
-        _ => Vec::new(),
     };
     let interrupted_transactions = history.iter().filter(|h| h.interrupted).count();
 

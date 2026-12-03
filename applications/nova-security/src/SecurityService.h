@@ -57,6 +57,7 @@ public:
     void setWorkerTimeoutMs(int timeoutMs);
 
     QDBusConnection serviceBus() const { return m_serviceBus; }
+    nova::appkit::PolkitHelper* polkitHelper() { return &m_polkit; }
 
 private:
     QString resolveSecuritydBinary() const;
@@ -69,7 +70,7 @@ private:
     QString m_securitydExecutable;
     QString m_serviceName;
     bool m_registered = false;
-    int m_workerTimeoutMs = 4000;
+    int m_workerTimeoutMs = 10000;
     nova::appkit::PolkitHelper m_polkit;
     SecurityDbusAdaptor* m_adaptor = nullptr;
     QProcess m_workerProc;

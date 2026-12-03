@@ -43,6 +43,18 @@ CMakeLists.txt.user
 *.log
 /logs/
 
+# ISO images, VM disks, RPM outputs, and release artifacts
+*.iso
+*.qcow2
+*.img
+*.raw
+*.vdi
+*.vmdk
+*.rpm
+*.srpm
+SHA256SUMS*
+*.sig
+
 # Local secrets & credentials
 .env
 .env.*

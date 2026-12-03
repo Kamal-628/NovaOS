@@ -65,6 +65,7 @@ class SecMockPolkitAdaptor : public QDBusAbstractAdaptor {
 public:
     QDBusConnection* bus = nullptr;
     bool denySecurityAction = false;
+    bool returnChallenge = false;
 
     explicit SecMockPolkitAdaptor(QObject* parent) : QDBusAbstractAdaptor(parent) {}
 
@@ -76,10 +77,10 @@ public slots:
                             const QString&,
                             const QDBusMessage& msg) {
         const bool authorized =
-            !(denySecurityAction && actionId == QLatin1String("org.novaos.security.firewall-configure"));
+            !returnChallenge && !(denySecurityAction && actionId == QLatin1String("org.novaos.security.firewall-configure"));
         QDBusArgument arg;
         arg.beginStructure();
-        arg << authorized << false << QMap<QString, QString>{};
+        arg << authorized << returnChallenge << QMap<QString, QString>{};
         arg.endStructure();
         msg.setDelayedReply(true);
         bus->send(msg.createReply(QVariant::fromValue(arg)));
@@ -225,9 +226,9 @@ private slots:
         nova::security::SecurityClient client(bus, false);
         QSignalSpy spy(&client, &nova::security::SecurityClient::assessmentUpdated);
         if (!client.isServiceAvailable() || client.totalChecks() == 0) {
-            QVERIFY(spy.wait(7000));
+            QVERIFY(spy.wait(12000));
         }
-        QTRY_VERIFY_WITH_TIMEOUT(client.isServiceAvailable() && client.totalChecks() > 0, 7000);
+        QTRY_VERIFY_WITH_TIMEOUT(client.isServiceAvailable() && client.totalChecks() > 0, 12000);
 
         QCOMPARE(client.lastError(), QString());
         QVERIFY(!client.assessedAt().isEmpty());
@@ -293,7 +294,7 @@ private slots:
         QVERIFY(!client.lastError().isEmpty());
 
         QVERIFY(service.startService(QStringLiteral("org.novaos.Security1")));
-        QTRY_VERIFY_WITH_TIMEOUT(client.isServiceAvailable() && client.totalChecks() > 0, 7000);
+        QTRY_VERIFY_WITH_TIMEOUT(client.isServiceAvailable() && client.totalChecks() > 0, 12000);
 
         service.stopService();
         QDBusConnection::disconnectFromBus(busName);
@@ -355,7 +356,7 @@ private slots:
 
         // 1. Missing org.fedoraproject.FirewallD1: must not falsely report Enabled or running.
         nova::security::SecurityClient client(bus, false);
-        QTRY_VERIFY_WITH_TIMEOUT(client.isServiceAvailable() && client.totalChecks() > 0, 7000);
+        QTRY_VERIFY_WITH_TIMEOUT(client.isServiceAvailable() && client.totalChecks() > 0, 12000);
         QVERIFY(!client.firewallRunning());
         QVERIFY(client.firewallState() != QLatin1String("Enabled"));
 
@@ -418,6 +419,70 @@ private slots:
         const QString payload = service.collectAssessmentJson();
         QCOMPARE(payload, QStringLiteral("{}"));
         QVERIFY(elapsed.elapsed() < 2000);
+
+        service.stopService();
+        QDBusConnection::disconnectFromBus(busName);
+        dbusProc.terminate();
+        if (!dbusProc.waitForFinished(1500)) {
+            dbusProc.kill();
+            dbusProc.waitForFinished(500);
+        }
+    }
+
+    void enforcesFailClosedPolkitStatesAndCallerIdentity() {
+        QProcess dbusProc;
+        const QString busAddr = startPrivateDbusDaemon(dbusProc);
+        if (busAddr.isEmpty()) {
+            QSKIP("dbus-daemon unavailable in test environment");
+        }
+        const QString busName = QStringLiteral("nova_sec_polkit_bus");
+        QDBusConnection bus = QDBusConnection::connectToBus(busAddr, busName);
+        QVERIFY(bus.isConnected());
+
+        QObject polkitHost;
+        auto* polkitAdaptor = new SecMockPolkitAdaptor(&polkitHost);
+        polkitAdaptor->bus = &bus;
+        QVERIFY(bus.registerObject(QStringLiteral("/org/freedesktop/PolicyKit1/Authority"),
+                                   &polkitHost,
+                                   QDBusConnection::ExportAdaptors));
+        QVERIFY(bus.registerService(QStringLiteral("org.freedesktop.PolicyKit1")));
+
+        nova::security::SecurityService service(bus, bus);
+        QVERIFY(service.startService(QStringLiteral("org.novaos.Security1")));
+
+        QDBusInterface iface(QStringLiteral("org.novaos.Security1"),
+                             QStringLiteral("/org/novaos/Security"),
+                             QStringLiteral("org.novaos.Security1"),
+                             bus);
+
+        // Authorized passes
+        QDBusReply<QString> okReply = iface.call(
+            QStringLiteral("PrepareSecurityAction"), QStringLiteral("org.novaos.security.firewall-configure"));
+        QVERIFY(okReply.isValid());
+
+        // NeedsAuthOrAuthorized (isAuthorized=false, isChallenge=true) must FAIL CLOSED
+        polkitAdaptor->returnChallenge = true;
+        QDBusReply<QString> chalReply = iface.call(
+            QStringLiteral("PrepareSecurityAction"), QStringLiteral("org.novaos.security.firewall-configure"));
+        QVERIFY(!chalReply.isValid());
+        QCOMPARE(chalReply.error().name(), QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed"));
+
+        // ServiceUnavailable must FAIL CLOSED
+        polkitAdaptor->returnChallenge = false;
+        bus.unregisterService(QStringLiteral("org.freedesktop.PolicyKit1"));
+        QDBusReply<QString> unavailReply = iface.call(
+            QStringLiteral("PrepareSecurityAction"), QStringLiteral("org.novaos.security.firewall-configure"));
+        QVERIFY(!unavailReply.isValid());
+        QCOMPARE(unavailReply.error().name(), QStringLiteral("org.novaos.Security1.Error.PolkitUnavailable"));
+
+        // Re-register Polkit and verify invalid/missing caller identity fails closed
+        QVERIFY(bus.registerService(QStringLiteral("org.freedesktop.PolicyKit1")));
+        QString errName;
+        QString errMsg;
+        QVERIFY(service.prepareSecurityAction(
+                    QStringLiteral("org.novaos.security.firewall-configure"), errName, errMsg, QStringLiteral(":1.999999"))
+                    .isEmpty());
+        QCOMPARE(errName, QStringLiteral("org.novaos.Security1.Error.InvalidCaller"));
 
         service.stopService();
         QDBusConnection::disconnectFromBus(busName);

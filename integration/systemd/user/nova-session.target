@@ -1,0 +1,8 @@
+[Unit]
+Description=Nova OS Wayland Desktop Session
+BindsTo=graphical-session.target
+After=graphical-session-pre.target
+Wants=nova-shell.service nova-backup-daemon.service nova-performance-daemon.service nova-security-daemon.service nova-updater-daemon.service
+
+[Install]
+WantedBy=graphical-session.target

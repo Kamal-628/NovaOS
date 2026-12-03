@@ -68,6 +68,7 @@ class UpdMockPolkitAdaptor : public QDBusAbstractAdaptor {
 public:
     QDBusConnection* bus = nullptr;
     bool denyAll = false;
+    bool returnChallenge = false;
 
     explicit UpdMockPolkitAdaptor(QObject* parent) : QDBusAbstractAdaptor(parent) {}
 
@@ -78,10 +79,10 @@ public slots:
                             uint,
                             const QString&,
                             const QDBusMessage& msg) {
-        const bool authorized = !denyAll;
+        const bool authorized = !denyAll && !returnChallenge;
         QDBusArgument arg;
         arg.beginStructure();
-        arg << authorized << false << QMap<QString, QString>{};
+        arg << authorized << returnChallenge << QMap<QString, QString>{};
         arg.endStructure();
         msg.setDelayedReply(true);
         bus->send(msg.createReply(QVariant::fromValue(arg)));
@@ -113,6 +114,29 @@ private slots:
     }
 
     void assessesDnf5ReposBtrfsRecoveryAndPolkitActions() {
+        QTemporaryDir workerDir;
+        QVERIFY(workerDir.isValid());
+        const QString mockBin = workerDir.filePath(QStringLiteral("mock-assess-updaterd.sh"));
+        QFile wf(mockBin);
+        QVERIFY(wf.open(QIODevice::WriteOnly | QIODevice::Text));
+        wf.write(
+            "#!/bin/sh\n"
+            "while IFS= read -r cmd; do\n"
+            "  case \"$cmd\" in\n"
+            "    QUIT) exit 0 ;;\n"
+            "    ASSESS)\n"
+            "      echo '{\"dnf\":{\"available\":true,\"dnf5Version\":\"5.4.8\",\"libdnf5Version\":\"5.4.8\",\"state\":\"UpToDate\",\"message\":\"ok\",\"metadataError\":\"\",\"totalUpdates\":0,\"securityUpdates\":0,\"trustedRepos\":2,\"untrustedRepos\":0,\"interruptedTransactions\":0,\"pendingOfflineStaged\":false,\"repos\":[{\"id\":\"fedora\",\"name\":\"Fedora\",\"enabled\":true,\"pkgGpgCheck\":true,\"repoGpgCheck\":true,\"trustState\":\"Trusted\",\"trustDetail\":\"ok\",\"availablePkgs\":1000,\"repoFilePath\":\"/etc/yum.repos.d/fedora.repo\",\"gpgKeys\":[\"/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora\"],\"missingKeys\":[]}],\"updates\":[],\"history\":[],\"gpgKeys\":[{\"nevra\":\"gpg-pubkey-1\",\"summary\":\"Fedora\"}]},\"btrfs\":{\"rootFstype\":\"ext4\",\"isBtrfsRoot\":false,\"btrfsProgsAvailable\":true,\"btrfsProgsVersion\":\"7.1\",\"snapperAvailable\":false,\"activeBootedSubvol\":\"\",\"layoutKind\":\"NonBtrfsRoot\",\"supportsSafeSnapshot\":false,\"readinessState\":\"Unsupported\",\"readinessDetail\":\"Non-Btrfs root\",\"rootFreeBytes\":50000,\"rootTotalBytes\":100000,\"hasUpdateSpace\":true,\"mounts\":[],\"subvolumes\":[],\"snapshots\":[],\"prunableIds\":[]},\"recovery\":{\"environmentState\":\"Unavailable\",\"environmentDetail\":\"Non-Btrfs\",\"bootMode\":\"UEFI\",\"bootEntriesState\":\"Readable\",\"bootEntriesDetail\":\"ok\",\"activeBootedSystem\":\"/\",\"rollbackStatus\":\"Unsupported\",\"rollbackEligible\":false,\"rollbackCandidateId\":0,\"rollbackExplanation\":\"Non-Btrfs\",\"instructions\":[],\"implementedCapabilities\":[],\"plannedCapabilities\":[]}}'\n"
+            "      ;;\n"
+            "    VERIFY_RPM\\ *)\n"
+            "      echo '{\"state\":\"Verified\",\"valid\":true,\"missingKey\":false,\"detail\":\"digests signatures OK\"}'\n"
+            "      ;;\n"
+            "  esac\n"
+            "done\n");
+        wf.close();
+        QVERIFY(QFile::setPermissions(mockBin,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                          QFileDevice::ExeOwner));
+
         QProcess dbusProc;
         const QString busAddr = startPrivateDbusDaemon(dbusProc);
         if (busAddr.isEmpty()) {
@@ -140,7 +164,7 @@ private slots:
                                    QDBusConnection::ExportAdaptors));
         QVERIFY(bus.registerService(QStringLiteral("org.rpm.dnf.v0")));
 
-        nova::updater::UpdaterService service(bus, bus);
+        nova::updater::UpdaterService service(bus, bus, mockBin);
         QVERIFY(service.startService(QStringLiteral("org.novaos.Updater1")));
 
         nova::updater::UpdaterService duplicate(bus, bus);
@@ -203,6 +227,10 @@ private slots:
         QVERIFY(!badRpmSym.isValid());
         QCOMPARE(badRpmSym.error().name(), QStringLiteral("org.novaos.Updater1.Error.InvalidArgument"));
 
+        QDBusReply<QString> okRpm = iface.call(QStringLiteral("VerifyRpmPackage"), realRpmPath);
+        QVERIFY(okRpm.isValid());
+        QVERIFY(okRpm.value().contains(QStringLiteral("\"valid\":true")));
+
         // Unsupported filesystem snapshot pre-check must refuse honestly
         QDBusReply<QString> unsup =
             iface.call(QStringLiteral("PlanSnapshotAction"), QStringLiteral("preview-pre-update"), QString());
@@ -216,6 +244,29 @@ private slots:
         QDBusReply<QString> refreshDenied = iface.call(QStringLiteral("RefreshMetadata"));
         QVERIFY(!refreshDenied.isValid());
         QCOMPARE(refreshDenied.error().name(), QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed"));
+
+        // NeedsAuthOrAuthorized (challenge) MUST fail closed
+        polkitAdaptor->denyAll = false;
+        polkitAdaptor->returnChallenge = true;
+        QDBusReply<QString> refreshChal = iface.call(QStringLiteral("RefreshMetadata"));
+        QVERIFY(!refreshChal.isValid());
+        QCOMPARE(refreshChal.error().name(), QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed"));
+
+        // ServiceUnavailable MUST fail closed
+        polkitAdaptor->returnChallenge = false;
+        bus.unregisterService(QStringLiteral("org.freedesktop.PolicyKit1"));
+        QDBusReply<QString> refreshUnavail = iface.call(QStringLiteral("RefreshMetadata"));
+        QVERIFY(!refreshUnavail.isValid());
+        QCOMPARE(refreshUnavail.error().name(), QStringLiteral("org.novaos.Updater1.Error.PolkitUnavailable"));
+        QVERIFY(bus.registerService(QStringLiteral("org.freedesktop.PolicyKit1")));
+
+        // VerifyRpmPackage and direct calls reject empty/invalid caller identity
+        QString errName;
+        QString errMsg;
+        QVERIFY(service.refreshMetadata(errName, errMsg, QStringLiteral(":1.999999")).isEmpty());
+        QCOMPARE(errName, QStringLiteral("org.novaos.Updater1.Error.InvalidCaller"));
+        QVERIFY(service.verifyRpmPackage(QStringLiteral("/tmp/fake.rpm"), errName, errMsg, QString()).isEmpty());
+        QCOMPARE(errName, QStringLiteral("org.novaos.Updater1.Error.InvalidCaller"));
 
         // Disconnect & Reconnect recovery
         service.stopService();

@@ -1,7 +1,3 @@
-use std::env;
-use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
-
 use crate::states::CheckState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,7 +118,8 @@ pub fn classify_firewall_cmd_state(
 }
 
 pub fn probe_firewall_cli() -> FirewallCliTelemetry {
-    let state_out = Command::new("firewall-cmd").arg("--state").output();
+    let state_out = crate::safe_cmd::trusted_command("firewall-cmd")
+        .and_then(|mut c| c.arg("--state").output().map_err(|e| e.to_string()));
     match state_out {
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -143,19 +140,17 @@ pub fn probe_firewall_cli() -> FirewallCliTelemetry {
                 };
             }
 
-            let default_zone = Command::new("firewall-cmd")
-                .arg("--get-default-zone")
-                .output()
+            let default_zone = crate::safe_cmd::trusted_command("firewall-cmd")
                 .ok()
+                .and_then(|mut c| c.arg("--get-default-zone").output().ok())
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|z| is_valid_firewall_zone_name(z))
                 .unwrap_or_default();
 
-            let active_raw = Command::new("firewall-cmd")
-                .arg("--get-active-zones")
-                .output()
+            let active_raw = crate::safe_cmd::trusted_command("firewall-cmd")
                 .ok()
+                .and_then(|mut c| c.arg("--get-active-zones").output().ok())
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
                 .unwrap_or_default();
@@ -167,10 +162,13 @@ pub fn probe_firewall_cli() -> FirewallCliTelemetry {
                 active_zones.first().map(String::as_str).unwrap_or("public")
             };
             let list_raw = if is_valid_firewall_zone_name(inspect_zone) {
-                Command::new("firewall-cmd")
-                    .args([format!("--zone={inspect_zone}"), "--list-all".to_string()])
-                    .output()
+                crate::safe_cmd::trusted_command("firewall-cmd")
                     .ok()
+                    .and_then(|mut c| {
+                        c.args([format!("--zone={inspect_zone}"), "--list-all".to_string()])
+                            .output()
+                            .ok()
+                    })
                     .filter(|o| o.status.success())
                     .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
                     .unwrap_or_default()
@@ -206,10 +204,10 @@ pub fn probe_firewall_cli() -> FirewallCliTelemetry {
 }
 
 pub fn probe_security_updates() -> UpdatesTelemetry {
-    match Command::new("dnf5")
-        .args(["-C", "-q", "check-upgrade"])
-        .output()
-    {
+    let dnf_res = crate::safe_cmd::trusted_command("dnf5")
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e))
+        .and_then(|mut c| c.args(["-C", "-q", "check-upgrade"]).output());
+    match dnf_res {
         Ok(out) if out.status.code() == Some(0) => UpdatesTelemetry {
             state: CheckState::Enabled,
             summary: "No pending updates found in cached DNF5 metadata".to_string(),
@@ -250,17 +248,8 @@ pub fn probe_security_updates() -> UpdatesTelemetry {
     }
 }
 
-fn find_executable_in_path(bin: &str) -> Option<String> {
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        let candidate = dir.join(bin);
-        if let Ok(meta) = candidate.metadata() {
-            if meta.is_file() && (meta.permissions().mode() & 0o111) != 0 {
-                return Some(candidate.to_string_lossy().to_string());
-            }
-        }
-    }
-    None
+fn find_trusted_executable(bin: &str) -> Option<String> {
+    crate::safe_cmd::resolve_trusted_binary(bin).map(|p| p.to_string_lossy().to_string())
 }
 
 pub fn evaluate_sandbox_tools_status(
@@ -341,18 +330,20 @@ pub fn evaluate_sandbox_tools_status(
 }
 
 pub fn probe_sandbox_tools(selinux_state: CheckState) -> SandboxTelemetry {
-    let flatpak_ver = Command::new("flatpak")
-        .arg("--version")
-        .output()
+    let flatpak_ver = crate::safe_cmd::trusted_command("flatpak")
         .ok()
+        .and_then(|mut c| c.arg("--version").output().ok())
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
 
     let flatpak_app_count = if flatpak_ver.is_some() {
-        Command::new("flatpak")
-            .args(["list", "--app", "--columns=application"])
-            .output()
+        crate::safe_cmd::trusted_command("flatpak")
             .ok()
+            .and_then(|mut c| {
+                c.args(["list", "--app", "--columns=application"])
+                    .output()
+                    .ok()
+            })
             .filter(|o| o.status.success())
             .map(|o| {
                 String::from_utf8_lossy(&o.stdout)
@@ -365,17 +356,16 @@ pub fn probe_sandbox_tools(selinux_state: CheckState) -> SandboxTelemetry {
         0
     };
 
-    let bwrap_ver = Command::new("bwrap")
-        .arg("--version")
-        .output()
+    let bwrap_ver = crate::safe_cmd::trusted_command("bwrap")
         .ok()
+        .and_then(|mut c| c.arg("--version").output().ok())
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
 
-    let firejail_path = find_executable_in_path("firejail").filter(|path| {
-        Command::new(path)
-            .arg("--version")
-            .output()
+    let firejail_path = find_trusted_executable("firejail").filter(|_| {
+        crate::safe_cmd::trusted_command("firejail")
+            .ok()
+            .and_then(|mut c| c.arg("--version").output().ok())
             .map(|o| o.status.success())
             .unwrap_or(false)
     });

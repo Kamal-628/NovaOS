@@ -3,14 +3,13 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use crate::destinations::probe_destination_connectivity;
 use crate::engine::{
-    blobs_dir, is_valid_backup_id, list_backups_unlocked, load_manifest_unlocked, snapshots_dir,
-    BackupMeta, EntryKind, RepoLockGuard,
+    is_valid_backup_id, list_backups_in_repo, load_manifest_in_repo, BackupMeta, EntryKind,
+    RepoLockGuard,
 };
-use crate::fd_safe::DirFd;
+use crate::fd_safe::TargetKind;
 use crate::json_min::{escape_json, parse_json, push_json_str_array, JsonValue};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,31 +65,25 @@ pub fn prune_old_backups(
         return Err(detail);
     }
 
-    let _repo_lock = RepoLockGuard::acquire(dest_dir)?;
-    let backups = list_backups_unlocked(dest_dir);
+    let repo_lock = RepoLockGuard::acquire(dest_dir)?;
+    let repo_fd = repo_lock.repo_fd();
+    let backups = list_backups_in_repo(repo_fd);
     if backups.is_empty() {
         return Ok(Vec::new());
     }
     let prunable = select_prunable_backup_ids(&backups, keep_count);
 
-    let snaps = snapshots_dir(dest_dir);
-    let snaps_fd = DirFd::open_root(&snaps)?;
+    let snaps_fd = repo_fd.open_subdir_nofollow("snapshots")?;
     let mut removed = Vec::new();
     for id in &prunable {
         if !is_valid_backup_id(id) {
             continue;
         }
-        let target = snaps.join(id);
-        if fs::symlink_metadata(&target)
-            .map(|m| m.is_dir())
-            .unwrap_or(false)
-        {
+        let snap_st = snaps_fd.stat_at_nofollow(id)?;
+        if snap_st.kind == TargetKind::Directory {
             let snap_fd = snaps_fd.open_subdir_nofollow(id)?;
-            if let Ok(entries) = fs::read_dir(&target) {
-                for f in entries.filter_map(Result::ok) {
-                    let fname = f.file_name().to_string_lossy().to_string();
-                    snap_fd.unlink_file(&fname)?;
-                }
+            for fname in snap_fd.read_dir_names()? {
+                snap_fd.unlink_file(&fname)?;
             }
             drop(snap_fd);
             snaps_fd.unlink_empty_subdir(id)?;
@@ -102,7 +95,7 @@ pub fn prune_old_backups(
     }
 
     // Reclaim unreferenced blobs ONLY if all remaining manifests can be inspected cleanly.
-    let remaining = list_backups_unlocked(dest_dir);
+    let remaining = list_backups_in_repo(repo_fd);
     let mut live_blobs: HashSet<String> = HashSet::new();
     let mut all_manifests_readable = true;
     for meta in &remaining {
@@ -110,7 +103,7 @@ pub fn prune_old_backups(
             all_manifests_readable = false;
             continue;
         }
-        match load_manifest_unlocked(dest_dir, &meta.id, passphrase) {
+        match load_manifest_in_repo(repo_fd, &meta.id, passphrase) {
             Ok(m) => {
                 for entry in m.entries {
                     if entry.kind == EntryKind::File && !entry.blob_rel.is_empty() {
@@ -126,38 +119,26 @@ pub fn prune_old_backups(
     }
 
     if all_manifests_readable {
-        let bdir = blobs_dir(dest_dir);
-        let blobs_root_fd = DirFd::open_root(&bdir)?;
-        let prefixes = fs::read_dir(&bdir)
-            .map_err(|e| format!("read blob repository root {} failed: {e}", bdir.display()))?;
-        for pre_entry in prefixes.filter_map(Result::ok) {
-            let pre_name = pre_entry.file_name().to_string_lossy().to_string();
-            let ft = pre_entry
-                .file_type()
-                .map_err(|e| format!("inspect blob prefix '{pre_name}' failed: {e}"))?;
-            if ft.is_symlink() {
+        let blobs_root_fd = repo_fd.open_subdir_nofollow("blobs")?;
+        for pre_name in blobs_root_fd.read_dir_names()? {
+            let pre_st = blobs_root_fd.stat_at_nofollow(&pre_name)?;
+            if pre_st.kind == TargetKind::Symlink {
                 return Err(format!(
                     "Security error: malicious symlink '{pre_name}' inside blob repository"
                 ));
             }
-            if !ft.is_dir() {
+            if pre_st.kind != TargetKind::Directory {
                 continue;
             }
             let prefix_fd = blobs_root_fd.open_subdir_nofollow(&pre_name)?;
-            let pre_path = pre_entry.path();
-            let files = fs::read_dir(&pre_path)
-                .map_err(|e| format!("read blob prefix '{pre_name}' failed: {e}"))?;
-            for f in files.filter_map(Result::ok) {
-                let fname = f.file_name().to_string_lossy().to_string();
-                let fft = f
-                    .file_type()
-                    .map_err(|e| format!("inspect blob '{pre_name}/{fname}' failed: {e}"))?;
-                if fft.is_symlink() {
+            for fname in prefix_fd.read_dir_names()? {
+                let fft = prefix_fd.stat_at_nofollow(&fname)?;
+                if fft.kind == TargetKind::Symlink {
                     return Err(format!(
                         "Security error: malicious symlinked blob '{pre_name}/{fname}'"
                     ));
                 }
-                if !fft.is_file() || fname.starts_with(".tmp-") {
+                if fft.kind != TargetKind::RegularFile || fname.starts_with(".tmp-") {
                     continue;
                 }
                 let rel = format!("{pre_name}/{fname}");
@@ -209,7 +190,10 @@ WantedBy=timers.target\n",
 }
 
 pub fn probe_systemd_timer_status() -> String {
-    match Command::new("systemctl")
+    let Ok(mut cmd) = crate::safe_cmd::trusted_command("systemctl") else {
+        return "systemctl unavailable".to_string();
+    };
+    match cmd
         .args(["--user", "is-active", "nova-backup.timer"])
         .output()
     {

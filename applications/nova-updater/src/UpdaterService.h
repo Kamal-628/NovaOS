@@ -64,10 +64,12 @@ public:
                                const QString& callerBusName = QString());
     QString verifyRpmPackage(const QString& rpmPath,
                              QString& errorNameOut,
-                             QString& errorMsgOut);
+                             QString& errorMsgOut,
+                             const QString& callerBusName = QString());
     void setWorkerTimeoutMs(int timeoutMs);
 
     QDBusConnection serviceBus() const { return m_serviceBus; }
+    nova::appkit::PolkitHelper* polkitHelper() { return &m_polkit; }
 
 private:
     QString resolveUpdaterdBinary() const;

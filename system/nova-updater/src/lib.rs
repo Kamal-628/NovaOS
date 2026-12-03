@@ -5,6 +5,8 @@ pub mod btrfs;
 pub mod dnf5;
 pub mod json_min;
 pub mod recovery;
+#[path = "../../common/safe_cmd.rs"]
+pub mod safe_cmd;
 
 use std::fmt::Write as _;
 
@@ -672,5 +674,259 @@ mod tests {
             btrfs::select_safe_prunable_snapshot_ids(&multi_healthy, 2),
             vec![1]
         );
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let bad_rel = dnf5::verify_rpm_file("-evil.rpm");
+        assert_eq!(bad_rel.state, "InvalidPath");
+        assert!(!bad_rel.valid);
+
+        let bad_nl = dnf5::verify_rpm_file("/tmp/bad\nevil.rpm");
+        assert_eq!(bad_nl.state, "InvalidPath");
+        assert!(!bad_nl.valid);
+
+        // Normal filenames with spaces, apostrophes, parentheses, brackets, ampersands, Unicode
+        // AND leading '-' filenames pass argument validation cleanly when executed via '--'.
+        let special_dir =
+            std::env::temp_dir().join(format!("nova-upd-special {}-{}", std::process::id(), nanos));
+        let _ = std::fs::create_dir_all(&special_dir);
+        let special_rpm = special_dir.join("-O'Brien (v1) [x86_64] & café.rpm");
+        std::fs::write(&special_rpm, b"dummy").unwrap();
+        let special_res = dnf5::verify_rpm_file(&special_rpm.to_string_lossy());
+        assert_ne!(special_res.state, "InvalidPath");
+        let _ = std::fs::remove_dir_all(&special_dir);
+    }
+
+    #[test]
+    fn enforces_dnf5_subprocess_timeout_and_parses_fake_dnf5_fixture() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("nova-upd-fakednf-{}-{}", std::process::id(), nanos));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_dnf = dir.join("dnf5");
+        let fake_rpm = dir.join("rpm");
+        std::fs::write(
+            &fake_rpm,
+            "#!/bin/sh\necho \"gpg-pubkey-12345678-00000001\tFedora (45) <fedora@fedoraproject.org> public key\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_rpm, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // 1. Stalled dnf5 process must be killed cleanly within timeout without blocking daemon.
+        std::fs::write(
+            &fake_dnf,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"dnf5 version 5.4.8\"\n  echo \"libdnf5 version 5.4.8\"\n  exit 0\nfi\nexec sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_dnf, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let dir_str = dir.to_string_lossy().to_string();
+        let started = Instant::now();
+        let stalled =
+            dnf5::collect_dnf_telemetry_with_dirs(&[dir_str.as_str()], Duration::from_millis(200));
+        let elapsed = started.elapsed();
+        assert!(stalled.dnf5_available);
+        assert_eq!(stalled.status_state, "MetadataUnavailable");
+        assert!(
+            stalled.status_message.contains("timed out")
+                || stalled.metadata_error.contains("timed out")
+        );
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "Stalled dnf5 blocked for {:?}; timeout failed to abort promptly",
+            elapsed
+        );
+
+        // 2. Deterministic fake dnf5 JSON fixture produces full telemetry with zero host DNF dependency.
+        std::fs::write(
+            &fake_dnf,
+            "#!/bin/sh\n\
+if [ \"$1\" = \"--version\" ]; then\n\
+  echo \"dnf5 version 5.4.8\"\n\
+  echo \"libdnf5 version 5.4.8\"\n\
+  exit 0\n\
+fi\n\
+case \"$*\" in\n\
+  *\"repo info\"*)\n\
+    echo '[{\"id\":\"fedora\",\"name\":\"Fedora 45\",\"is_enabled\":true,\"pkg_gpgcheck\":true,\"repo_gpgcheck\":true,\"gpg_key\":[\"/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora\"],\"available_pkgs\":1200,\"repo_file_path\":\"/etc/yum.repos.d/fedora.repo\"}]'\n\
+    exit 0\n\
+    ;;\n\
+  *\"check-upgrade\"*)\n\
+    echo '[]'\n\
+    exit 0\n\
+    ;;\n\
+  *\"history list\"*)\n\
+    echo '[{\"id\":1,\"command_line\":\"dnf5 upgrade\",\"start_time\":1700000000,\"end_time\":1700000010,\"status\":\"Ok\",\"altered_count\":2,\"actions\":[\"Upgrade\"]}]'\n\
+    exit 0\n\
+    ;;\n\
+esac\n\
+exit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_dnf, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ok = dnf5::collect_dnf_telemetry_with_dirs(&[dir_str.as_str()], Duration::from_secs(2));
+        assert!(ok.dnf5_available);
+        assert_eq!(ok.dnf5_version, "5.4.8");
+        assert_eq!(ok.status_state, "UpToDate");
+        assert_eq!(ok.repos.len(), 1);
+        assert_eq!(ok.repos[0].id, "fedora");
+        assert_eq!(ok.gpg_keys.len(), 1);
+        assert_eq!(ok.history.len(), 1);
+        assert_eq!(ok.interrupted_transactions, 0);
+
+        // 3. Process-group descendant cleanup & non-blocking reader thread tests via run_command_with_timeout.
+        //    (a) Normal command returns expected output.
+        let echo_tool = dir.join("ok-tool");
+        std::fs::write(
+            &echo_tool,
+            "#!/bin/sh\necho \"hello-stdout\"\necho \"hello-stderr\" >&2\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&echo_tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd_ok =
+            crate::safe_cmd::trusted_command_in_dirs("ok-tool", &[dir_str.as_str()]).unwrap();
+        let out_ok = dnf5::run_command_with_timeout(cmd_ok, Duration::from_secs(2)).unwrap();
+        assert!(out_ok.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out_ok.stdout).trim(),
+            "hello-stdout"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out_ok.stderr).trim(),
+            "hello-stderr"
+        );
+
+        //    (b) Command exceeding timeout is terminated promptly.
+        let slow_tool = dir.join("slow-tool");
+        std::fs::write(&slow_tool, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&slow_tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t_slow = Instant::now();
+        let cmd_slow =
+            crate::safe_cmd::trusted_command_in_dirs("slow-tool", &[dir_str.as_str()]).unwrap();
+        let err_slow =
+            dnf5::run_command_with_timeout(cmd_slow, Duration::from_millis(150)).unwrap_err();
+        assert_eq!(err_slow.kind(), std::io::ErrorKind::TimedOut);
+        assert!(t_slow.elapsed() < Duration::from_secs(2));
+
+        //    (c) & (d) Command spawning a descendant that inherits stdout+stderr:
+        //        timeout MUST kill both parent and descendant process group and join reader threads promptly.
+        let desc_pid_file = dir.join("descendant.pid");
+        let fork_tool = dir.join("fork-tool");
+        std::fs::write(
+            &fork_tool,
+            format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+                desc_pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fork_tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let t_fork = Instant::now();
+        let cmd_fork =
+            crate::safe_cmd::trusted_command_in_dirs("fork-tool", &[dir_str.as_str()]).unwrap();
+        let err_fork =
+            dnf5::run_command_with_timeout(cmd_fork, Duration::from_millis(250)).unwrap_err();
+        assert_eq!(err_fork.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            t_fork.elapsed() < Duration::from_secs(2),
+            "Timeout with descendant holding pipes took {:?}",
+            t_fork.elapsed()
+        );
+
+        let desc_pid: i32 = std::fs::read_to_string(&desc_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(desc_pid > 1);
+        // Allow kernel/init a brief moment to reap the killed descendant if needed; ensure no live non-zombie process.
+        let mut descendant_gone = false;
+        for _ in 0..20 {
+            let stat_path = format!("/proc/{desc_pid}/stat");
+            match std::fs::read_to_string(&stat_path) {
+                Err(_) => {
+                    descendant_gone = true;
+                    break;
+                }
+                Ok(stat_txt) => {
+                    // Zombie ('Z') means process was terminated and is awaiting init reap.
+                    if let Some((_, rest)) = stat_txt.rsplit_once(") ") {
+                        if rest.starts_with('Z') {
+                            descendant_gone = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            descendant_gone,
+            "Descendant PID {desc_pid} remained alive after process-group timeout cleanup"
+        );
+
+        //    (e) Subsequent commands still work cleanly after timeout.
+        let cmd_after =
+            crate::safe_cmd::trusted_command_in_dirs("ok-tool", &[dir_str.as_str()]).unwrap();
+        let out_after = dnf5::run_command_with_timeout(cmd_after, Duration::from_secs(2)).unwrap();
+        assert!(out_after.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out_after.stdout).trim(),
+            "hello-stdout"
+        );
+
+        // 4. verify_rpm_file_with_dirs uses bounded timeout + process-group cleanup.
+        let test_rpm = dir.join("sample.rpm");
+        std::fs::write(&test_rpm, b"rpm-fixture").unwrap();
+        let test_rpm_str = test_rpm.to_string_lossy().to_string();
+
+        let fake_rpmkeys = dir.join("rpmkeys");
+        std::fs::write(
+            &fake_rpmkeys,
+            "#!/bin/sh\necho \"sample.rpm: digests signatures OK\"\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_rpmkeys, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let rpm_ok = dnf5::verify_rpm_file_with_dirs(
+            &test_rpm_str,
+            &[dir_str.as_str()],
+            Duration::from_secs(2),
+        );
+        assert!(rpm_ok.valid);
+        assert_eq!(rpm_ok.state, "Verified");
+
+        // Stalled rpmkeys with inherited sleep child must time out promptly and kill process group.
+        let rpm_desc_pid = dir.join("rpmkeys-desc.pid");
+        std::fs::write(
+            &fake_rpmkeys,
+            format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+                rpm_desc_pid.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_rpmkeys, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t_rpm = Instant::now();
+        let rpm_to = dnf5::verify_rpm_file_with_dirs(
+            &test_rpm_str,
+            &[dir_str.as_str()],
+            Duration::from_millis(200),
+        );
+        assert!(!rpm_to.valid);
+        assert_eq!(rpm_to.state, "TimedOut");
+        assert!(t_rpm.elapsed() < Duration::from_secs(2));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

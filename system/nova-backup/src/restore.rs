@@ -1,20 +1,24 @@
 //! Integrity-verified restore preview, conflict detection, and safe file/directory restoration.
 
+use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use crate::crypto::{
     decrypt_and_verify_handle, derive_key_pbkdf2, hex_decode, hex_encode, random_bytes,
-    sha256_file_handle, ZeroizingKey, PBKDF2_ITERS, SALT_LEN,
+    sha256_bytes, sha256_file_handle, ZeroizingKey, PBKDF2_ITERS, SALT_LEN,
 };
 use crate::engine::{
-    blobs_dir, is_safe_manifest_rel_path, load_manifest, load_manifest_unlocked,
-    open_blob_read_checked, verify_backup_unlocked, EntryKind, ManifestEntry, RepoLockGuard,
+    is_safe_manifest_rel_path, load_manifest_in_repo, open_blob_read_checked,
+    verify_backup_in_repo, EntryKind, ManifestEntry, RepoLockGuard,
 };
-use crate::fd_safe::{open_anchored_abs_dir, DirFd};
+use crate::fd_safe::{
+    open_anchored_abs_dir, stat_abs_path_nofollow, DirFd, TargetKind, TargetStat,
+};
 use crate::is_safe_restore_destination;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +38,7 @@ pub struct RestorePreviewResult {
     pub conflict_count: usize,
     pub conflicts: Vec<String>,
     pub items: Vec<RestorePlanItem>,
+    pub preview_token: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,7 +173,7 @@ pub fn list_backup_files(
     backup_id: &str,
     passphrase: Option<&str>,
 ) -> Result<Vec<ManifestEntry>, String> {
-    let manifest = load_manifest(dest_dir, backup_id, passphrase)?;
+    let manifest = crate::engine::load_manifest(dest_dir, backup_id, passphrase)?;
     Ok(manifest.entries)
 }
 
@@ -179,18 +184,28 @@ pub fn preview_restore(
     alt_target_dir: Option<&str>,
     passphrase: Option<&str>,
 ) -> Result<RestorePreviewResult, String> {
-    let _shared_lock = RepoLockGuard::acquire_shared_if_exists(dest_dir)?;
-    preview_restore_unlocked(dest_dir, backup_id, rel_filter, alt_target_dir, passphrase)
+    let shared_lock = RepoLockGuard::acquire_shared_if_exists(dest_dir)?;
+    let Some(guard) = shared_lock else {
+        return Err(format!("Backup snapshot '{backup_id}' does not exist"));
+    };
+    let (preview, _) = preview_restore_in_repo(
+        guard.repo_fd(),
+        backup_id,
+        rel_filter,
+        alt_target_dir,
+        passphrase,
+    )?;
+    Ok(preview)
 }
 
-fn preview_restore_unlocked(
-    dest_dir: &Path,
+fn preview_restore_in_repo(
+    repo_fd: &DirFd,
     backup_id: &str,
     rel_filter: Option<&str>,
     alt_target_dir: Option<&str>,
     passphrase: Option<&str>,
-) -> Result<RestorePreviewResult, String> {
-    let verify = verify_backup_unlocked(dest_dir, backup_id, passphrase);
+) -> Result<(RestorePreviewResult, HashMap<String, TargetStat>), String> {
+    let verify = verify_backup_in_repo(repo_fd, backup_id, passphrase);
     if !verify.valid {
         return Err(format!(
             "Backup failed integrity verification ({}): {}",
@@ -198,60 +213,210 @@ fn preview_restore_unlocked(
         ));
     }
 
-    let manifest = load_manifest_unlocked(dest_dir, backup_id, passphrase)?;
+    let manifest = load_manifest_in_repo(repo_fd, backup_id, passphrase)?;
     let selected = select_matching_entries(&manifest.entries, rel_filter)?;
 
     let mut items = Vec::with_capacity(selected.len());
     let mut conflicts = Vec::new();
+    let mut baselines = HashMap::with_capacity(selected.len());
+    let mut token_input = String::with_capacity(1024);
+    let norm_alt = alt_target_dir
+        .map(str::trim)
+        .map(|s| {
+            if s.is_empty() {
+                ""
+            } else {
+                let no_trail = s.trim_end_matches('/');
+                if no_trail.is_empty() {
+                    "/"
+                } else {
+                    no_trail
+                }
+            }
+        })
+        .unwrap_or("");
+    let _ = writeln!(
+        token_input,
+        "NVBK-PREVIEW:{}|{}|{}",
+        backup_id,
+        rel_filter.map(str::trim).unwrap_or(""),
+        norm_alt
+    );
+
     for entry in selected {
         let target = resolve_target_path(entry, alt_target_dir, rel_filter)?;
-        let exists = fs::symlink_metadata(&target).is_ok();
-        let conflict = exists && entry.kind != EntryKind::Directory;
+        let target_stat = stat_abs_path_nofollow(&target)?;
+        let conflict = target_stat.exists()
+            && (entry.kind != EntryKind::Directory || target_stat.kind != TargetKind::Directory);
         if conflict {
             conflicts.push(target.to_string_lossy().to_string());
         }
+        let target_str = target.to_string_lossy().to_string();
+        let _ = writeln!(
+            token_input,
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            entry.rel_path,
+            entry.kind.as_str(),
+            target_str,
+            target_stat.kind.as_str(),
+            target_stat.dev,
+            target_stat.ino,
+            target_stat.mode,
+            target_stat.size,
+            target_stat.mtime_sec,
+            target_stat.mtime_nsec,
+            target_stat.ctime_sec,
+            target_stat.ctime_nsec
+        );
+        baselines.insert(entry.rel_path.clone(), target_stat);
         items.push(RestorePlanItem {
             rel_path: entry.rel_path.clone(),
-            target_path: target.to_string_lossy().to_string(),
+            target_path: target_str,
             kind: entry.kind.as_str().to_string(),
             size: entry.size,
             conflict,
         });
     }
+    let preview_token = sha256_bytes(token_input.as_bytes())?;
 
-    Ok(RestorePreviewResult {
-        backup_id: backup_id.to_string(),
-        integrity_verified: true,
-        item_count: items.len(),
-        conflict_count: conflicts.len(),
-        conflicts,
-        items,
-    })
+    Ok((
+        RestorePreviewResult {
+            backup_id: backup_id.to_string(),
+            integrity_verified: true,
+            item_count: items.len(),
+            conflict_count: conflicts.len(),
+            conflicts,
+            items,
+            preview_token,
+        },
+        baselines,
+    ))
 }
 
-fn check_target_not_special_or_dir(target: &Path) -> Result<bool, String> {
-    match fs::symlink_metadata(target) {
-        Ok(m) => {
-            let ft = m.file_type();
-            if ft.is_dir() {
-                return Err(format!(
-                    "Refusing to overwrite directory '{}' with file",
-                    target.display()
-                ));
-            }
-            if ft.is_fifo() || ft.is_socket() || ft.is_char_device() || ft.is_block_device() {
-                return Err(format!(
-                    "Refusing restore onto special/device file '{}'",
-                    target.display()
-                ));
-            }
-            Ok(true)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!(
-            "inspect restore target {} failed: {e}",
+fn validate_target_for_overwrite(
+    live_stat: &TargetStat,
+    baseline: &TargetStat,
+    target: &Path,
+    confirm_overwrite: bool,
+) -> Result<(), String> {
+    if live_stat != baseline {
+        return Err(format!(
+            "ConflictConfirmationRequired: Destination state changed since preview at '{}' ({} -> {}); fresh preview and confirmation required",
+            target.display(),
+            baseline.kind.as_str(),
+            live_stat.kind.as_str()
+        ));
+    }
+    match live_stat.kind {
+        TargetKind::Missing => Ok(()),
+        TargetKind::Directory => Err(format!(
+            "ConflictConfirmationRequired: Refusing to overwrite directory '{}' with restored item",
             target.display()
         )),
+        TargetKind::Special => Err(format!(
+            "ConflictConfirmationRequired: Refusing restore onto special/device file '{}'",
+            target.display()
+        )),
+        TargetKind::RegularFile | TargetKind::Symlink => {
+            if !confirm_overwrite {
+                Err(format!(
+                    "ConflictConfirmationRequired: Existing destination '{}' requires overwrite confirmation",
+                    target.display()
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+fn commit_staged_entry(
+    parent_fd: &DirFd,
+    tmp_name: &str,
+    fname: &str,
+    target: &Path,
+    baseline: &TargetStat,
+    confirm_overwrite: bool,
+) -> Result<(), String> {
+    if !baseline.exists() {
+        match parent_fd.rename_file_raw(tmp_name, fname, false) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let _ = parent_fd.unlink_file(tmp_name);
+                return Err(format!(
+                    "ConflictConfirmationRequired: Destination '{}' was concurrently created after preview; fresh preview and confirmation required",
+                    target.display()
+                ));
+            }
+            Err(e) => {
+                let _ = parent_fd.unlink_file(tmp_name);
+                return Err(format!("atomic rename '{fname}' failed: {e}"));
+            }
+        }
+    }
+
+    if !confirm_overwrite {
+        let _ = parent_fd.unlink_file(tmp_name);
+        return Err(format!(
+            "ConflictConfirmationRequired: Overwrite not confirmed for '{}'",
+            target.display()
+        ));
+    }
+
+    match parent_fd.rename_exchange(tmp_name, fname) {
+        Ok(()) => {
+            let swapped_old = parent_fd.stat_at_nofollow(tmp_name)?;
+            if !swapped_old.matches_post_exchange(baseline) {
+                // Target changed in the microsecond before renameat2(RENAME_EXCHANGE): swap back immediately.
+                let _ = parent_fd.rename_exchange(fname, tmp_name);
+                let _ = parent_fd.unlink_file(tmp_name);
+                return Err(format!(
+                    "ConflictConfirmationRequired: Destination '{}' changed concurrently during overwrite; restored prior entry and aborted",
+                    target.display()
+                ));
+            }
+            parent_fd.unlink_file(tmp_name)?;
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let _ = parent_fd.unlink_file(tmp_name);
+            Err(format!(
+                "ConflictConfirmationRequired: Destination '{}' disappeared after preview; fresh preview required",
+                target.display()
+            ))
+        }
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(22 /* EINVAL */ | 38 /* ENOSYS */ | 95 /* EOPNOTSUPP */)
+            ) =>
+        {
+            // Fallback for filesystems that do not support RENAME_EXCHANGE (e.g. exFAT/vfat).
+            let live = parent_fd.stat_at_nofollow(fname)?;
+            if &live != baseline {
+                let _ = parent_fd.unlink_file(tmp_name);
+                return Err(format!(
+                    "ConflictConfirmationRequired: Destination '{}' changed after preview; fresh preview required",
+                    target.display()
+                ));
+            }
+            if let Err(re) = parent_fd.rename_file(tmp_name, fname, true) {
+                let _ = parent_fd.unlink_file(tmp_name);
+                return Err(re);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            let _ = parent_fd.unlink_file(tmp_name);
+            if e.raw_os_error() == Some(21 /* EISDIR */) {
+                Err(format!(
+                    "ConflictConfirmationRequired: Destination '{}' is a directory; refusing overwrite",
+                    target.display()
+                ))
+            } else {
+                Err(format!("atomic overwrite '{fname}' failed: {e}"))
+            }
+        }
     }
 }
 
@@ -264,6 +429,14 @@ fn is_safe_relative_symlink(link_target: &str) -> bool {
             .any(|c| matches!(c, Component::ParentDir))
 }
 
+fn is_valid_preview_token_hex(token: &str) -> bool {
+    token.len() == 64
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(test)]
 pub fn execute_restore(
     dest_dir: &Path,
     backup_id: &str,
@@ -272,7 +445,7 @@ pub fn execute_restore(
     passphrase: Option<&str>,
     confirm_overwrite: bool,
 ) -> Result<RestoreExecuteResult, String> {
-    execute_restore_with_limit(
+    execute_restore_internal(
         dest_dir,
         backup_id,
         rel_filter,
@@ -280,9 +453,36 @@ pub fn execute_restore(
         passphrase,
         confirm_overwrite,
         None,
+        None,
+        None,
+        true,
     )
 }
 
+pub fn execute_restore_with_preview(
+    dest_dir: &Path,
+    backup_id: &str,
+    rel_filter: Option<&str>,
+    alt_target_dir: Option<&str>,
+    passphrase: Option<&str>,
+    confirm_overwrite: bool,
+    expected_preview_token: Option<&str>,
+) -> Result<RestoreExecuteResult, String> {
+    execute_restore_internal(
+        dest_dir,
+        backup_id,
+        rel_filter,
+        alt_target_dir,
+        passphrase,
+        confirm_overwrite,
+        expected_preview_token,
+        None,
+        None,
+        false,
+    )
+}
+
+#[cfg(test)]
 pub fn execute_restore_with_limit(
     dest_dir: &Path,
     backup_id: &str,
@@ -292,18 +492,21 @@ pub fn execute_restore_with_limit(
     confirm_overwrite: bool,
     simulate_interrupt_after_files: Option<usize>,
 ) -> Result<RestoreExecuteResult, String> {
-    execute_restore_with_hooks(
+    execute_restore_internal(
         dest_dir,
         backup_id,
         rel_filter,
         alt_target_dir,
         passphrase,
         confirm_overwrite,
+        None,
         simulate_interrupt_after_files,
         None,
+        true,
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn execute_restore_with_hooks(
     dest_dir: &Path,
@@ -315,10 +518,106 @@ pub fn execute_restore_with_hooks(
     simulate_interrupt_after_files: Option<usize>,
     pre_file_hook: Option<&dyn Fn(usize)>,
 ) -> Result<RestoreExecuteResult, String> {
-    let _shared_lock = RepoLockGuard::acquire_shared_if_exists(dest_dir)?;
+    execute_restore_internal(
+        dest_dir,
+        backup_id,
+        rel_filter,
+        alt_target_dir,
+        passphrase,
+        confirm_overwrite,
+        None,
+        simulate_interrupt_after_files,
+        pre_file_hook,
+        true,
+    )
+}
 
-    let preview =
-        preview_restore_unlocked(dest_dir, backup_id, rel_filter, alt_target_dir, passphrase)?;
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub fn execute_restore_with_preview_and_hooks(
+    dest_dir: &Path,
+    backup_id: &str,
+    rel_filter: Option<&str>,
+    alt_target_dir: Option<&str>,
+    passphrase: Option<&str>,
+    confirm_overwrite: bool,
+    expected_preview_token: Option<&str>,
+    pre_file_hook: Option<&dyn Fn(usize)>,
+) -> Result<RestoreExecuteResult, String> {
+    execute_restore_internal(
+        dest_dir,
+        backup_id,
+        rel_filter,
+        alt_target_dir,
+        passphrase,
+        confirm_overwrite,
+        expected_preview_token,
+        None,
+        pre_file_hook,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_restore_internal(
+    dest_dir: &Path,
+    backup_id: &str,
+    rel_filter: Option<&str>,
+    alt_target_dir: Option<&str>,
+    passphrase: Option<&str>,
+    confirm_overwrite: bool,
+    expected_preview_token: Option<&str>,
+    simulate_interrupt_after_files: Option<usize>,
+    pre_file_hook: Option<&dyn Fn(usize)>,
+    allow_unpreviewed_for_test: bool,
+) -> Result<RestoreExecuteResult, String> {
+    if confirm_overwrite && !allow_unpreviewed_for_test {
+        let valid_tok = expected_preview_token
+            .map(str::trim)
+            .filter(|t| is_valid_preview_token_hex(t));
+        if valid_tok.is_none() {
+            return Err(
+                "ConflictConfirmationRequired: Valid PreviewRestore token required; run Preview Restore before confirming overwrite"
+                    .to_string(),
+            );
+        }
+    }
+
+    let shared_lock = RepoLockGuard::acquire_shared_if_exists(dest_dir)?;
+    let Some(guard) = shared_lock else {
+        return Err(format!("Backup snapshot '{backup_id}' does not exist"));
+    };
+    let repo_fd = guard.repo_fd();
+
+    let (preview, baselines) = match preview_restore_in_repo(
+        repo_fd,
+        backup_id,
+        rel_filter,
+        alt_target_dir,
+        passphrase,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            if expected_preview_token.is_some()
+                && (e.contains("Refusing intermediate symlink")
+                    || e.contains("is not a directory")
+                    || e.contains("possible symlink race"))
+            {
+                return Err(format!(
+                        "ConflictConfirmationRequired: Destination state changed since preview ({e}); run Preview Restore again before executing restore"
+                    ));
+            }
+            return Err(e);
+        }
+    };
+    if let Some(expected_token) = expected_preview_token {
+        if expected_token.trim().is_empty() || preview.preview_token != expected_token {
+            return Err(
+                "ConflictConfirmationRequired: Destination state changed since preview; run Preview Restore again before executing restore"
+                    .to_string(),
+            );
+        }
+    }
     if preview.conflict_count > 0 && !confirm_overwrite {
         return Err(format!(
             "ConflictConfirmationRequired: {} existing file(s) would be overwritten (example: {})",
@@ -327,9 +626,9 @@ pub fn execute_restore_with_hooks(
         ));
     }
 
-    let manifest = load_manifest_unlocked(dest_dir, backup_id, passphrase)?;
+    let manifest = load_manifest_in_repo(repo_fd, backup_id, passphrase)?;
     let selected = select_matching_entries(&manifest.entries, rel_filter)?;
-    let blobs_root_fd = DirFd::open_root(&blobs_dir(dest_dir))?;
+    let blobs_root_fd = repo_fd.open_subdir_nofollow("blobs")?;
 
     let key_and_salt: Option<(ZeroizingKey, [u8; SALT_LEN])> = if manifest.meta.encrypted {
         let pass = passphrase
@@ -361,18 +660,25 @@ pub fn execute_restore_with_hooks(
 
     // 1. Create directories safely using anchored `/` traversal + mkdirat + O_DIRECTORY|O_NOFOLLOW
     for entry in selected.iter().filter(|e| e.kind == EntryKind::Directory) {
-        if let Some(ref root_fd) = base_fd {
+        let target = resolve_target_path(entry, alt_target_dir, rel_filter)?;
+        let dir_res = if let Some(ref root_fd) = base_fd {
             let sub_rel = compute_alt_sub_rel(entry, rel_filter)?;
             let comps: Vec<&str> = sub_rel.split('/').collect();
-            let dir_fd = root_fd.walk_dirs_nofollow(&comps, true)?;
-            let _ = dir_fd.set_permissions(entry.mode);
-            let _ = dir_fd.sync_dir();
+            root_fd.walk_dirs_nofollow(&comps, true)
         } else {
-            let target = resolve_target_path(entry, alt_target_dir, rel_filter)?;
-            let dir_fd = open_anchored_abs_dir(&target, true)?;
-            let _ = dir_fd.set_permissions(entry.mode);
-            let _ = dir_fd.sync_dir();
-        }
+            open_anchored_abs_dir(&target, true)
+        };
+        let dir_fd = match dir_res {
+            Ok(fd) => fd,
+            Err(e) => {
+                return Err(format!(
+                    "ConflictConfirmationRequired: Refusing directory restore at '{}' ({e})",
+                    target.display()
+                ));
+            }
+        };
+        let _ = dir_fd.set_permissions(entry.mode);
+        let _ = dir_fd.sync_dir();
         restored_dirs += 1;
     }
 
@@ -401,7 +707,7 @@ pub fn execute_restore_with_hooks(
         }
     };
 
-    // 2. Restore files atomically (openat O_CREAT|O_EXCL|O_NOFOLLOW), reading blobs strictly via blobs_root_fd
+    // 2. Restore files atomically (openat O_CREAT|O_EXCL|O_NOFOLLOW + RENAME_NOREPLACE / RENAME_EXCHANGE identity check)
     for (idx, entry) in selected
         .iter()
         .filter(|e| e.kind == EntryKind::File)
@@ -418,10 +724,12 @@ pub fn execute_restore_with_hooks(
             hook(idx);
         }
         let (parent_fd, fname, target) = open_target_parent(entry)?;
-
-        if check_target_not_special_or_dir(&target)? && !confirm_overwrite {
-            return Err("Unexpected conflict during restore; aborting safely".to_string());
-        }
+        let baseline = baselines
+            .get(&entry.rel_path)
+            .cloned()
+            .unwrap_or_else(TargetStat::missing);
+        let live_stat = parent_fd.stat_at_nofollow(&fname)?;
+        validate_target_for_overwrite(&live_stat, &baseline, &target, confirm_overwrite)?;
 
         let mut rnd = [0u8; 4];
         random_bytes(&mut rnd)?;
@@ -483,7 +791,7 @@ pub fn execute_restore_with_hooks(
         }
         drop(out_file);
 
-        // Post-write SHA-256 verification via descriptor-opened read before atomic renameat2
+        // Post-write SHA-256 verification via descriptor-opened read before atomic commit
         let mut verify_fh = match parent_fd.open_file_read_nofollow(&tmp_name) {
             Ok(fh) => fh,
             Err(e) => {
@@ -508,28 +816,60 @@ pub fn execute_restore_with_hooks(
             ));
         }
 
-        if let Err(e) = parent_fd.rename_file(&tmp_name, &fname, confirm_overwrite) {
-            let _ = parent_fd.unlink_file(&tmp_name);
-            return Err(e);
-        }
+        commit_staged_entry(
+            &parent_fd,
+            &tmp_name,
+            &fname,
+            &target,
+            &baseline,
+            confirm_overwrite,
+        )?;
         let _ = parent_fd.sync_dir();
         restored_files += 1;
         verified_bytes = verified_bytes.saturating_add(written_len);
     }
 
-    // 3. Restore safe intra-scope relative symlinks using descriptor-relative symlinkat
+    // 3. Restore safe intra-scope relative symlinks using descriptor-relative symlinkat + atomic exchange
     for entry in selected.iter().filter(|e| e.kind == EntryKind::Symlink) {
         if !is_safe_relative_symlink(&entry.link_target) {
             continue;
         }
         let (parent_fd, fname, target) = open_target_parent(entry)?;
-        if check_target_not_special_or_dir(&target)? {
-            if !confirm_overwrite {
-                continue;
+        let baseline = baselines
+            .get(&entry.rel_path)
+            .cloned()
+            .unwrap_or_else(TargetStat::missing);
+        let live_stat = parent_fd.stat_at_nofollow(&fname)?;
+        validate_target_for_overwrite(&live_stat, &baseline, &target, confirm_overwrite)?;
+
+        if !baseline.exists() {
+            if let Err(e) = parent_fd.symlink_at_raw(&entry.link_target, &fname) {
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    return Err(format!(
+                        "ConflictConfirmationRequired: Destination '{}' was concurrently created before symlink restore; fresh preview required",
+                        target.display()
+                    ));
+                }
+                return Err(format!("symlinkat '{fname}' failed: {e}"));
             }
-            parent_fd.unlink_file(&fname)?;
+        } else {
+            let mut rnd = [0u8; 4];
+            random_bytes(&mut rnd)?;
+            let tmp_link = format!(
+                ".nova-restore-sym-{}-{}",
+                std::process::id(),
+                hex_encode(&rnd)
+            );
+            parent_fd.symlink_at(&entry.link_target, &tmp_link)?;
+            commit_staged_entry(
+                &parent_fd,
+                &tmp_link,
+                &fname,
+                &target,
+                &baseline,
+                confirm_overwrite,
+            )?;
         }
-        parent_fd.symlink_at(&entry.link_target, &fname)?;
         let _ = parent_fd.sync_dir();
     }
 

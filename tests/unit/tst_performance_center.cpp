@@ -59,6 +59,7 @@ class PerfMockPolkitAdaptor : public QDBusAbstractAdaptor {
 public:
     QDBusConnection* bus = nullptr;
     bool denyProfile = false;
+    bool challengeProfile = false;
 
     explicit PerfMockPolkitAdaptor(QObject* parent) : QDBusAbstractAdaptor(parent) {}
 
@@ -69,10 +70,12 @@ public slots:
                             uint,
                             const QString&,
                             const QDBusMessage& msg) {
-        const bool authorized = !(denyProfile && actionId == QLatin1String("org.novaos.performance.set-profile"));
+        const bool isTarget = (actionId == QLatin1String("org.novaos.performance.set-profile"));
+        const bool challenge = challengeProfile && isTarget;
+        const bool authorized = !(challenge || (denyProfile && isTarget));
         QDBusArgument arg;
         arg.beginStructure();
-        arg << authorized << false << QMap<QString, QString>{};
+        arg << authorized << challenge << QMap<QString, QString>{};
         arg.endStructure();
         msg.setDelayedReply(true);
         bus->send(msg.createReply(QVariant::fromValue(arg)));
@@ -135,6 +138,10 @@ public slots:
 
     void setDenyProfile(bool deny) {
         if (m_polkit != nullptr) m_polkit->denyProfile = deny;
+    }
+
+    void setChallengeProfile(bool challenge) {
+        if (m_polkit != nullptr) m_polkit->challengeProfile = challenge;
     }
 
     QString activePpdProfile() const {
@@ -275,6 +282,26 @@ private slots:
         QVERIFY(client.setProfile(QStringLiteral("Balanced")));
         QTRY_VERIFY_WITH_TIMEOUT(client.lastError().contains(QStringLiteral("Polkit")), 4000);
         QCOMPARE(client.currentProfile(), QStringLiteral("Power Saver"));
+
+        // NeedsAuthOrAuthorized (isAuthorized=false, isChallenge=true) MUST also fail closed!
+        QMetaObject::invokeMethod(m_mockWorker, "setDenyProfile", Qt::BlockingQueuedConnection, Q_ARG(bool, false));
+        QMetaObject::invokeMethod(m_mockWorker, "setChallengeProfile", Qt::BlockingQueuedConnection, Q_ARG(bool, true));
+        QVERIFY(client.setProfile(QStringLiteral("Balanced")));
+        QTRY_VERIFY_WITH_TIMEOUT(client.lastError().contains(QStringLiteral("Polkit")), 4000);
+        QCOMPARE(client.currentProfile(), QStringLiteral("Power Saver"));
+        QMetaObject::invokeMethod(m_mockWorker, "setChallengeProfile", Qt::BlockingQueuedConnection, Q_ARG(bool, false));
+
+        // Direct service call without valid D-Bus caller identity must fail closed even when Polkit is active
+        {
+            nova::performance::PerformanceService idSvc(clientBus, clientBus, QStringLiteral("/nonexistent"));
+            QString idErrName;
+            QString idErrMsg;
+            QVERIFY(idSvc.applyProfile(QStringLiteral("Balanced"), idErrName, idErrMsg, QString()).isEmpty());
+            QCOMPARE(idErrName, QStringLiteral("org.novaos.Performance.Unauthorized"));
+            idErrName.clear();
+            QVERIFY(idSvc.applyProfile(QStringLiteral("Balanced"), idErrName, idErrMsg, QStringLiteral(":1.999999")).isEmpty());
+            QCOMPARE(idErrName, QStringLiteral("org.novaos.Performance.Unauthorized"));
+        }
 
         // Service disconnect & live reconnection recovery
         QMetaObject::invokeMethod(m_svcWorker, &ServiceHostWorker::stopService, Qt::BlockingQueuedConnection);

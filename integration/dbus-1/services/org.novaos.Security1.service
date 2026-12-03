@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.novaos.Security1
+Exec=/usr/bin/nova-security-daemon
+SystemdService=nova-security-daemon.service

@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.novaos.Performance1
+Exec=/usr/bin/nova-performance-daemon
+SystemdService=nova-performance-daemon.service

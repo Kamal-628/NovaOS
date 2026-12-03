@@ -16,6 +16,15 @@ NovaAppWindow {
 
     property bool searchVisible: false
 
+    function copySelection() {
+        terminal.copyToClipboard(termArea.selectedText)
+    }
+
+    function pasteClipboard(allowSelectionFallback) {
+        terminal.pasteFromClipboard(Boolean(allowSelectionFallback))
+        termArea.forceActiveFocus()
+    }
+
     onClosing: terminal.closeAllTabs()
 
     Shortcut {
@@ -52,13 +61,14 @@ NovaAppWindow {
             }
         }
     }
-    Shortcut { sequence: "Ctrl+Shift+C"; onActivated: terminal.copyToClipboard(termArea.selectedText) }
+    Shortcut { sequence: "Ctrl+Shift+C"; onActivated: root.copySelection() }
     Shortcut {
         sequence: "Ctrl+Shift+V"
-        onActivated: {
-            terminal.pasteFromClipboard()
-            termArea.forceActiveFocus()
-        }
+        onActivated: root.pasteClipboard(false)
+    }
+    Shortcut {
+        sequence: "Shift+Insert"
+        onActivated: root.pasteClipboard(true)
     }
     Shortcut {
         sequence: "Ctrl+="
@@ -187,20 +197,20 @@ NovaAppWindow {
             }
 
             NovaButton {
+                objectName: "copyToolbarButton"
                 text: "Copy"
                 enabled: termArea.selectedText.length > 0
+                enabledState: termArea.selectedText.length > 0
                 onClicked: {
-                    terminal.copyToClipboard(termArea.selectedText)
+                    root.copySelection()
                     termArea.forceActiveFocus()
                 }
             }
 
             NovaButton {
+                objectName: "pasteToolbarButton"
                 text: "Paste"
-                onClicked: {
-                    terminal.pasteFromClipboard()
-                    termArea.forceActiveFocus()
-                }
+                onClicked: root.pasteClipboard(false)
             }
 
             NovaButton {
@@ -312,6 +322,7 @@ NovaAppWindow {
 
                 TextEdit {
                     id: termArea
+                    objectName: "termArea"
                     width: scrollArea.width
                     height: Math.max(scrollArea.height, implicitHeight)
                     readOnly: true
@@ -324,8 +335,36 @@ NovaAppWindow {
                     selectionColor: NovaTheme.accentColor
                     focus: true
 
+                    Keys.onShortcutOverride: function(event) {
+                        const ctrlShift = (event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier)
+                        const isTerminalShortcut =
+                            (ctrlShift && (event.key === Qt.Key_V || event.key === Qt.Key_C ||
+                                           event.key === Qt.Key_F || event.key === Qt.Key_T ||
+                                           event.key === Qt.Key_W)) ||
+                            (event.key === Qt.Key_Insert && (event.modifiers & Qt.ShiftModifier))
+                        if (isTerminalShortcut) {
+                            event.accepted = false
+                        }
+                    }
+
                     Keys.onPressed: function(event) {
                         if (event.modifiers & Qt.ControlModifier && event.modifiers & Qt.ShiftModifier) {
+                            if (event.key === Qt.Key_V) {
+                                root.pasteClipboard(false)
+                                event.accepted = true
+                                return
+                            }
+                            if (event.key === Qt.Key_C) {
+                                root.copySelection()
+                                event.accepted = true
+                                return
+                            }
+                            event.accepted = false
+                            return
+                        }
+                        if (event.key === Qt.Key_Insert && (event.modifiers & Qt.ShiftModifier)) {
+                            root.pasteClipboard(true)
+                            event.accepted = true
                             return
                         }
                         terminal.handleKeyInput(event.key, event.modifiers, event.text)
@@ -333,6 +372,51 @@ NovaAppWindow {
                     }
                 }
             }
+
+            MouseArea {
+                id: termRightClickArea
+                objectName: "termRightClickArea"
+                anchors.fill: parent
+                acceptedButtons: Qt.RightButton
+                onPressed: function(mouse) {
+                    mouse.accepted = true
+                    const pos = mapToItem(contextOverlay, mouse.x, mouse.y)
+                    termContextMenu.showAt(pos.x, pos.y, [
+                        {
+                            actionId: "copy",
+                            label: "Copy",
+                            shortcut: "Ctrl+Shift+C",
+                            enabled: termArea.selectedText.length > 0
+                        },
+                        {
+                            actionId: "paste",
+                            label: "Paste",
+                            shortcut: "Ctrl+Shift+V",
+                            enabled: true
+                        }
+                    ])
+                }
+            }
+        }
+    }
+
+    Item {
+        id: contextOverlay
+        anchors.fill: parent
+        z: 90
+
+        NovaContextMenu {
+            id: termContextMenu
+            objectName: "termContextMenu"
+            onTriggered: function(actionId) {
+                if (actionId === "copy") {
+                    root.copySelection()
+                    termArea.forceActiveFocus()
+                } else if (actionId === "paste") {
+                    root.pasteClipboard(false)
+                }
+            }
+            onClosed: termArea.forceActiveFocus()
         }
     }
 }

@@ -1,5 +1,4 @@
 use std::fs;
-use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskCounters {
@@ -84,10 +83,9 @@ pub fn collect_disk_telemetry(
         }
     }
 
-    let (root_total_bytes, root_used_bytes) = Command::new("df")
-        .args(["-B1", "-P", "/"])
-        .output()
+    let (root_total_bytes, root_used_bytes) = crate::safe_cmd::trusted_command("df")
         .ok()
+        .and_then(|mut cmd| cmd.args(["-B1", "-P", "/"]).output().ok())
         .filter(|o| o.status.success())
         .and_then(|o| {
             let s = String::from_utf8_lossy(&o.stdout);

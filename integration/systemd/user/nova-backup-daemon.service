@@ -1,0 +1,14 @@
+[Unit]
+Description=Nova OS Backup D-Bus Service
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.novaos.Backup1
+ExecStart=/usr/bin/nova-backup-daemon
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=nova-session.target

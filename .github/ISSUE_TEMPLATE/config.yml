@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Architecture & Feature Status
+    url: https://github.com/Kamal-628/NovaOS/blob/main/docs/FEATURE_MATRIX.md
+    about: Check whether a feature is implemented, in development, or planned before opening an issue.
+  - name: Security Vulnerability Reporting
+    url: https://github.com/Kamal-628/NovaOS/blob/main/SECURITY.md
+    about: Do not disclose security vulnerabilities in public issues. Read SECURITY.md first.

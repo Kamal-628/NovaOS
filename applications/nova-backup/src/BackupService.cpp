@@ -12,6 +12,9 @@
 #include <QJsonObject>
 #include <QStandardPaths>
 
+#include <strings.h>
+#include <unistd.h>
+
 namespace nova::backup {
 
 namespace {
@@ -20,6 +23,17 @@ const QString kObjPath = QStringLiteral("/org/novaos/Backup");
 const QString kPolkitPrivilegedTarget = QStringLiteral("org.novaos.backup.privileged-target");
 const QString kPolkitRestoreSystem = QStringLiteral("org.novaos.backup.restore-system");
 const QString kPolkitSchedule = QStringLiteral("org.novaos.backup.manage-schedule");
+
+QString makeRestorePreviewKey(const QString& callerBusName,
+                              const QString& destDir,
+                              const QString& backupId,
+                              const QString& filterRel,
+                              const QString& targetDir) {
+    const QString cleanDest = QDir::cleanPath(destDir);
+    const QString cleanTarget = targetDir.trimmed().isEmpty() ? QString() : QDir::cleanPath(targetDir);
+    return QStringLiteral("%1\n%2\n%3\n%4\n%5")
+        .arg(callerBusName, cleanDest, backupId, filterRel.trimmed(), cleanTarget);
+}
 
 bool hasControlOrTraversal(const QString& s) {
     if (s.contains(QLatin1String(".."))) {
@@ -145,26 +159,69 @@ bool isValidBackupId(const QString& id) {
     return true;
 }
 
+bool isUserOwnedTmpSubpath(const QString& p, const QString& tmpRoot) {
+    if (tmpRoot.isEmpty() || p == tmpRoot || !p.startsWith(tmpRoot + QLatin1Char('/'))) {
+        return false;
+    }
+    const quint32 myUid = static_cast<quint32>(::geteuid());
+    QString cur = p;
+    while (!cur.isEmpty() && cur != tmpRoot && cur != QLatin1String("/")) {
+        const QFileInfo fi(cur);
+        if (fi.exists()) {
+            return !fi.isSymLink() && fi.ownerId() == myUid;
+        }
+        const int slash = cur.lastIndexOf(QLatin1Char('/'));
+        if (slash <= 0) {
+            break;
+        }
+        cur = cur.left(slash);
+    }
+    return false;
+}
+
 bool requiresPolkitForPath(const QString& path) {
     const QString cleaned = QDir::cleanPath(path);
     const QString canon = resolveCanonicalOrAncestor(cleaned);
-    const QString home = QFileInfo(QDir::homePath()).canonicalFilePath().isEmpty()
-                             ? QDir::cleanPath(QDir::homePath())
-                             : QFileInfo(QDir::homePath()).canonicalFilePath();
-    const QString tmp = QFileInfo(QDir::tempPath()).canonicalFilePath().isEmpty()
-                            ? QDir::cleanPath(QDir::tempPath())
-                            : QFileInfo(QDir::tempPath()).canonicalFilePath();
-    auto isInsideUserTmp = [&](const QString& p) {
+    const QString homeCanon = QFileInfo(QDir::homePath()).canonicalFilePath();
+    const QString home = homeCanon.isEmpty() ? QDir::cleanPath(QDir::homePath()) : homeCanon;
+    const QString tmpCanon = QFileInfo(QDir::tempPath()).canonicalFilePath();
+    const QString tmp = tmpCanon.isEmpty() ? QDir::cleanPath(QDir::tempPath()) : tmpCanon;
+    auto isUserLocal = [&](const QString& p) {
         const bool underHome = !home.isEmpty() && (p == home || p.startsWith(home + QLatin1Char('/')));
-        const bool underTmp = !tmp.isEmpty() && (p == tmp || p.startsWith(tmp + QLatin1Char('/')));
-        return underHome || underTmp;
+        const bool underUserTmp = isUserOwnedTmpSubpath(p, tmp);
+        return underHome || underUserTmp;
     };
-    return !(isInsideUserTmp(cleaned) && isInsideUserTmp(canon));
+    return !(isUserLocal(cleaned) && isUserLocal(canon));
 }
 
-QByteArray serializeCompact(const QJsonObject& obj) {
+void scrubBytes(QByteArray& bytes) {
+    if (!bytes.isEmpty()) {
+        explicit_bzero(bytes.data(), static_cast<size_t>(bytes.size()));
+        bytes.clear();
+    }
+}
+
+bool isValidPreviewTokenFormat(const QString& token) {
+    if (token.size() != 64) {
+        return false;
+    }
+    for (const QChar ch : token) {
+        const ushort u = ch.unicode();
+        const bool isHexDigit = (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
+        if (!isHexDigit) {
+            return false;
+        }
+    }
+    return true;
+}
+
+QByteArray serializeCompact(QJsonObject& obj) {
     QByteArray raw = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     raw.append('\n');
+    if (obj.contains(QStringLiteral("passphrase"))) {
+        obj.insert(QStringLiteral("passphrase"), QString());
+        obj.remove(QStringLiteral("passphrase"));
+    }
     return raw;
 }
 
@@ -173,11 +230,20 @@ QByteArray serializeCompact(const QJsonObject& obj) {
 BackupDbusAdaptor::BackupDbusAdaptor(BackupService* parent)
     : QDBusAbstractAdaptor(parent), m_service(parent) {}
 
-QString BackupDbusAdaptor::GetDashboardJson(const QString& destDir) {
+QString BackupDbusAdaptor::GetDashboardJson(const QString& destDir, const QDBusMessage& message) {
+    message.setDelayedReply(true);
     if (m_service == nullptr) {
         return QStringLiteral("{}");
     }
-    return m_service->getDashboardJson(destDir);
+    QString errName;
+    QString errMsg;
+    const QString json = m_service->getDashboardJson(destDir, errName, errMsg, message.service());
+    if (!errName.isEmpty()) {
+        m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
+        return {};
+    }
+    m_service->serviceBus().send(message.createReply(json));
+    return json;
 }
 
 QString BackupDbusAdaptor::StartBackup(const QString& destDir,
@@ -339,7 +405,7 @@ QString BackupDbusAdaptor::KeyringAction(const QString& action,
     QString errName;
     QString errMsg;
     const QString res =
-        m_service->keyringActionOp(action, profileId, passphrase, errName, errMsg);
+        m_service->keyringActionOp(action, profileId, passphrase, errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -359,6 +425,7 @@ BackupService::BackupService(const QDBusConnection& serviceBus,
       m_polkit(systemBus),
       m_notifier(QStringLiteral("Nova Backup")),
       m_prefs(QStringLiteral("nova-backup")) {
+    m_previewClock.start();
     m_adaptor = new BackupDbusAdaptor(this);
 }
 
@@ -402,10 +469,26 @@ void BackupService::stopService() {
         m_serviceBus.unregisterService(m_serviceName);
         m_registered = false;
     }
+    m_restorePreviewTokens.clear();
+    m_restorePreviewOrder.clear();
+    m_requiresFreshPreviewKeys.clear();
 }
 
 void BackupService::setWorkerTimeoutMs(int timeoutMs) {
     m_workerTimeoutMs = qBound(200, timeoutMs, 30000);
+}
+
+void BackupService::setRestorePreviewTtlMs(qint64 ttlMs) {
+    m_restorePreviewTtlMs = qBound(qint64{1}, ttlMs, qint64{3600000});
+}
+
+void BackupService::setRestorePreviewMaxEntries(int maxEntries) {
+    m_restorePreviewMaxEntries = qBound(1, maxEntries, 1024);
+    while (m_restorePreviewTokens.size() > m_restorePreviewMaxEntries &&
+           !m_restorePreviewOrder.isEmpty()) {
+        const QString evicted = m_restorePreviewOrder.takeFirst();
+        m_restorePreviewTokens.remove(evicted);
+    }
 }
 
 QString BackupService::resolveBackupdBinary() const {
@@ -491,25 +574,57 @@ QByteArray BackupService::queryWorkerJson(const QByteArray& jsonLine, bool& time
     return m_workerProc.readLine().trimmed();
 }
 
+bool BackupService::verifyUnprivilegedCaller(const QString& callerBusName,
+                                             QString& errName,
+                                             QString& errMsg) {
+    QString identityErr;
+    if (!m_polkit.verifyCallerIdentity(
+            m_serviceBus, callerBusName, nullptr, nullptr, nullptr, &identityErr)) {
+        recordAuditEvent(QStringLiteral("Rejected unverified D-Bus backup caller"));
+        errName = QStringLiteral("org.novaos.Backup1.Error.InvalidCaller");
+        errMsg = identityErr.isEmpty()
+                     ? QStringLiteral("Caller D-Bus identity could not be verified.")
+                     : identityErr;
+        return false;
+    }
+    return true;
+}
+
 bool BackupService::checkPrivilegedPathPolkit(const QString& path,
                                               const QString& actionId,
                                               QString& errName,
                                               QString& errMsg,
                                               const QString& callerBusName) {
     if (!requiresPolkitForPath(path)) {
-        return true;
+        return verifyUnprivilegedCaller(callerBusName, errName, errMsg);
     }
     m_polkit.refreshStatus();
-    const auto auth = m_polkit.checkAction(actionId, false, callerBusName);
-    if (auth == nova::appkit::PolkitHelper::AuthResult::Denied) {
-        recordAuditEvent(QStringLiteral("Polkit denied privileged backup path: %1").arg(path));
-        errName = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
-        errMsg = QStringLiteral("Polkit authorization denied for '%1'.").arg(actionId);
-        return false;
-    }
-    if (auth == nova::appkit::PolkitHelper::AuthResult::ServiceUnavailable) {
-        errName = QStringLiteral("org.novaos.Backup1.Error.PolkitUnavailable");
-        errMsg = QStringLiteral("Polkit authority unavailable for privileged target '%1'.").arg(path);
+    const auto auth = m_polkit.checkCallerAction(actionId, m_serviceBus, callerBusName, true);
+    if (auth != nova::appkit::PolkitHelper::AuthResult::Authorized) {
+        switch (auth) {
+        case nova::appkit::PolkitHelper::AuthResult::ServiceUnavailable:
+            errName = QStringLiteral("org.novaos.Backup1.Error.PolkitUnavailable");
+            errMsg = QStringLiteral("Polkit authority unavailable for privileged target '%1'.").arg(path);
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::CallerIdentityInvalid:
+            recordAuditEvent(QStringLiteral("Rejected invalid caller for privileged target: %1").arg(path));
+            errName = QStringLiteral("org.novaos.Backup1.Error.InvalidCaller");
+            errMsg = m_polkit.lastAuthError().isEmpty()
+                         ? QStringLiteral("Caller D-Bus identity could not be verified.")
+                         : m_polkit.lastAuthError();
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::NeedsAuthOrAuthorized:
+            recordAuditEvent(QStringLiteral("Polkit authentication required for path: %1").arg(path));
+            errName = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
+            errMsg = QStringLiteral("Polkit authentication did not complete for '%1'.").arg(actionId);
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::Denied:
+        default:
+            recordAuditEvent(QStringLiteral("Polkit denied privileged backup path: %1").arg(path));
+            errName = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
+            errMsg = QStringLiteral("Polkit authorization denied for '%1'.").arg(actionId);
+            break;
+        }
         return false;
     }
     return true;
@@ -552,11 +667,24 @@ void BackupService::enrichDashboard(QString& json) {
     json = QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
 }
 
-QString BackupService::getDashboardJson(const QString& destDir) {
+QString BackupService::getDashboardJson(const QString& destDir,
+                                        QString& errorNameOut,
+                                        QString& errorMsgOut,
+                                        const QString& callerBusName) {
     const QString cleanedDest =
         destDir.isEmpty() ? QString() : QDir::cleanPath(destDir.trimmed());
-    if (!cleanedDest.isEmpty() && !isValidAbsSafePath(cleanedDest)) {
-        return QStringLiteral("{}");
+    if (!cleanedDest.isEmpty()) {
+        if (!isValidAbsSafePath(cleanedDest)) {
+            errorNameOut = QStringLiteral("org.novaos.Backup1.Error.InvalidArgument");
+            errorMsgOut = QStringLiteral("Invalid or protected backup destination path.");
+            return {};
+        }
+        if (!checkPrivilegedPathPolkit(
+                cleanedDest, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut, callerBusName)) {
+            return {};
+        }
+    } else if (!verifyUnprivilegedCaller(callerBusName, errorNameOut, errorMsgOut)) {
+        return {};
     }
 
     QJsonObject req;
@@ -570,7 +698,7 @@ QString BackupService::getDashboardJson(const QString& destDir) {
     bool failed = false;
     QByteArray payload = serializeCompact(req);
     const QByteArray line = queryWorkerJson(payload, failed);
-    payload.fill('\0');
+    scrubBytes(payload);
     if (failed || line.isEmpty()) {
         return QStringLiteral("{}");
     }
@@ -606,6 +734,9 @@ QString BackupService::runBackupOp(const QString& destDir,
             errorMsgOut = QStringLiteral("Invalid or forbidden source path '%1'.").arg(s);
             return {};
         }
+        if (!checkPrivilegedPathPolkit(s, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut, callerBusName)) {
+            return {};
+        }
     }
     if (!checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut, callerBusName)) {
         return {};
@@ -625,7 +756,7 @@ QString BackupService::runBackupOp(const QString& destDir,
     bool failed = false;
     QByteArray payload = serializeCompact(req);
     const QByteArray line = queryWorkerJson(payload, failed);
-    payload.fill('\0');
+    scrubBytes(payload);
     if (failed || line.isEmpty()) {
         m_notifier.sendNotification(QStringLiteral("Nova Backup Failed"),
                                     QStringLiteral("Backup worker timed out or crashed."));
@@ -684,7 +815,7 @@ QString BackupService::verifyBackupOp(const QString& destDir,
     bool failed = false;
     QByteArray payload = serializeCompact(req);
     const QByteArray line = queryWorkerJson(payload, failed);
-    payload.fill('\0');
+    scrubBytes(payload);
     if (failed || line.isEmpty()) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.WorkerFailed");
         errorMsgOut = QStringLiteral("Backup verification timed out or crashed.");
@@ -721,7 +852,7 @@ QString BackupService::listFilesOp(const QString& destDir,
     bool failed = false;
     QByteArray payload = serializeCompact(req);
     const QByteArray line = queryWorkerJson(payload, failed);
-    payload.fill('\0');
+    scrubBytes(payload);
     if (failed || line.isEmpty()) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.WorkerFailed");
         errorMsgOut = QStringLiteral("Backup file listing failed or timed out.");
@@ -766,11 +897,35 @@ QString BackupService::previewRestoreOp(const QString& destDir,
     bool failed = false;
     QByteArray payload = serializeCompact(req);
     const QByteArray line = queryWorkerJson(payload, failed);
-    payload.fill('\0');
+    scrubBytes(payload);
     if (failed || line.isEmpty()) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.WorkerFailed");
         errorMsgOut = QStringLiteral("Restore preview timed out or crashed.");
         return {};
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(line).object();
+    const QString key = makeRestorePreviewKey(callerBusName, destDir, backupId, filterRel, targetDir);
+    const QString token = obj.value(QStringLiteral("previewToken")).toString();
+    if (obj.value(QStringLiteral("ok")).toBool()) {
+        if (!isValidPreviewTokenFormat(token)) {
+            m_restorePreviewTokens.remove(key);
+            m_restorePreviewOrder.removeAll(key);
+            errorNameOut = QStringLiteral("org.novaos.Backup1.Error.WorkerFailed");
+            errorMsgOut = QStringLiteral("Restore preview returned an invalid preview token.");
+            return {};
+        }
+        m_restorePreviewOrder.removeAll(key);
+        m_restorePreviewOrder.append(key);
+        m_restorePreviewTokens.insert(key, RestorePreviewEntry{token, m_previewClock.elapsed()});
+        while (m_restorePreviewTokens.size() > m_restorePreviewMaxEntries &&
+               !m_restorePreviewOrder.isEmpty()) {
+            const QString evicted = m_restorePreviewOrder.takeFirst();
+            m_restorePreviewTokens.remove(evicted);
+        }
+        m_requiresFreshPreviewKeys.remove(key);
+    } else {
+        m_restorePreviewTokens.remove(key);
+        m_restorePreviewOrder.removeAll(key);
     }
     return QString::fromUtf8(line);
 }
@@ -803,6 +958,41 @@ QString BackupService::executeRestoreOp(const QString& destDir,
         return {};
     }
 
+    const QString previewKey =
+        makeRestorePreviewKey(callerBusName, destDir, backupId, filterRel, targetDir);
+    if (m_requiresFreshPreviewKeys.contains(previewKey)) {
+        errorNameOut = QStringLiteral("org.novaos.Backup1.Error.Conflict");
+        errorMsgOut = QStringLiteral(
+            "ConflictConfirmationRequired: Destination state changed since preview; run Preview Restore again before executing restore");
+        return {};
+    }
+
+    QString previewToken;
+    const auto it = m_restorePreviewTokens.constFind(previewKey);
+    if (it != m_restorePreviewTokens.constEnd()) {
+        const qint64 ageMs = m_previewClock.elapsed() - it.value().issuedMs;
+        if (ageMs < 0 || ageMs > m_restorePreviewTtlMs || !isValidPreviewTokenFormat(it.value().token)) {
+            m_restorePreviewTokens.remove(previewKey);
+            m_restorePreviewOrder.removeAll(previewKey);
+            if (m_requiresFreshPreviewKeys.size() >= 128) {
+                m_requiresFreshPreviewKeys.clear();
+            }
+            m_requiresFreshPreviewKeys.insert(previewKey);
+            errorNameOut = QStringLiteral("org.novaos.Backup1.Error.Conflict");
+            errorMsgOut = QStringLiteral(
+                "ConflictConfirmationRequired: PreviewRestore token expired or invalid; run Preview Restore again before executing restore");
+            return {};
+        }
+        previewToken = it.value().token;
+    }
+
+    if (confirmOverwrite && previewToken.isEmpty()) {
+        errorNameOut = QStringLiteral("org.novaos.Backup1.Error.Conflict");
+        errorMsgOut = QStringLiteral(
+            "ConflictConfirmationRequired: Valid PreviewRestore token required; run Preview Restore before confirming overwrite");
+        return {};
+    }
+
     QJsonObject req;
     req.insert(QStringLiteral("op"), QStringLiteral("execute_restore"));
     req.insert(QStringLiteral("destDir"), QDir::cleanPath(destDir));
@@ -810,6 +1000,9 @@ QString BackupService::executeRestoreOp(const QString& destDir,
     req.insert(QStringLiteral("filter"), filterRel);
     req.insert(QStringLiteral("targetDir"), targetDir);
     req.insert(QStringLiteral("confirmOverwrite"), confirmOverwrite);
+    if (!previewToken.isEmpty()) {
+        req.insert(QStringLiteral("previewToken"), previewToken);
+    }
     if (!passphrase.isEmpty()) {
         req.insert(QStringLiteral("passphrase"), passphrase);
     }
@@ -817,8 +1010,16 @@ QString BackupService::executeRestoreOp(const QString& destDir,
     bool failed = false;
     QByteArray payload = serializeCompact(req);
     const QByteArray line = queryWorkerJson(payload, failed);
-    payload.fill('\0');
+    scrubBytes(payload);
     if (failed || line.isEmpty()) {
+        m_restorePreviewTokens.remove(previewKey);
+        m_restorePreviewOrder.removeAll(previewKey);
+        if (confirmOverwrite) {
+            if (m_requiresFreshPreviewKeys.size() >= 128) {
+                m_requiresFreshPreviewKeys.clear();
+            }
+            m_requiresFreshPreviewKeys.insert(previewKey);
+        }
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.WorkerFailed");
         errorMsgOut = QStringLiteral("Restore execution timed out or crashed.");
         return {};
@@ -826,12 +1027,29 @@ QString BackupService::executeRestoreOp(const QString& destDir,
     const QJsonObject obj = QJsonDocument::fromJson(line).object();
     if (!obj.value(QStringLiteral("ok")).toBool()) {
         const QString err = obj.value(QStringLiteral("error")).toString(QStringLiteral("Restore failed"));
-        errorNameOut = err.contains(QLatin1String("ConflictConfirmationRequired"))
+        const bool isConflict = err.contains(QLatin1String("ConflictConfirmationRequired"));
+        const bool isSimpleConfirmPrompt =
+            err.contains(QLatin1String("would be overwritten")) ||
+            err.contains(QLatin1String("requires overwrite confirmation"));
+        if (confirmOverwrite || !isConflict || !isSimpleConfirmPrompt) {
+            m_restorePreviewTokens.remove(previewKey);
+            m_restorePreviewOrder.removeAll(previewKey);
+        }
+        if (isConflict && (confirmOverwrite || !isSimpleConfirmPrompt)) {
+            if (m_requiresFreshPreviewKeys.size() >= 128) {
+                m_requiresFreshPreviewKeys.clear();
+            }
+            m_requiresFreshPreviewKeys.insert(previewKey);
+        }
+        errorNameOut = isConflict
                            ? QStringLiteral("org.novaos.Backup1.Error.Conflict")
                            : QStringLiteral("org.novaos.Backup1.Error.OperationFailed");
         errorMsgOut = err;
         return {};
     }
+    m_restorePreviewTokens.remove(previewKey);
+    m_restorePreviewOrder.removeAll(previewKey);
+    m_requiresFreshPreviewKeys.remove(previewKey);
     recordAuditEvent(QStringLiteral("Restored files from %1 (overwrite=%2)")
                          .arg(backupId, confirmOverwrite ? QStringLiteral("yes") : QStringLiteral("no")));
     return QString::fromUtf8(line);
@@ -862,7 +1080,7 @@ QString BackupService::pruneBackupsOp(const QString& destDir,
     bool failed = false;
     QByteArray payload = serializeCompact(req);
     const QByteArray line = queryWorkerJson(payload, failed);
-    payload.fill('\0');
+    scrubBytes(payload);
     if (failed || line.isEmpty()) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.WorkerFailed");
         errorMsgOut = QStringLiteral("Retention pruning timed out or failed.");
@@ -905,18 +1123,49 @@ QString BackupService::saveScheduleOp(const QString& frequency,
             errorMsgOut = QStringLiteral("Invalid scheduled backup source path '%1'.").arg(s);
             return {};
         }
-    }
-
-    // Require Polkit authorization for automated non-Manual schedule policy changes when Polkit is tested.
-    if (freq != QLatin1String("Manual")) {
-        m_polkit.refreshStatus();
-        const auto auth = m_polkit.checkAction(kPolkitSchedule, false, callerBusName);
-        if (auth == nova::appkit::PolkitHelper::AuthResult::Denied) {
-            recordAuditEvent(QStringLiteral("Polkit denied schedule policy update (%1)").arg(freq));
-            errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
-            errorMsgOut = QStringLiteral("Polkit authorization denied for '%1'.").arg(kPolkitSchedule);
+        if (!checkPrivilegedPathPolkit(s, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut, callerBusName)) {
             return {};
         }
+    }
+    if (!destDir.isEmpty() &&
+        !checkPrivilegedPathPolkit(destDir, kPolkitPrivilegedTarget, errorNameOut, errorMsgOut, callerBusName)) {
+        return {};
+    }
+
+    // Require Polkit authorization (fail-closed) for automated non-Manual schedule policy changes.
+    if (freq != QLatin1String("Manual")) {
+        m_polkit.refreshStatus();
+        const auto auth =
+            m_polkit.checkCallerAction(kPolkitSchedule, m_serviceBus, callerBusName, true);
+        if (auth != nova::appkit::PolkitHelper::AuthResult::Authorized) {
+            switch (auth) {
+            case nova::appkit::PolkitHelper::AuthResult::ServiceUnavailable:
+                errorNameOut = QStringLiteral("org.novaos.Backup1.Error.PolkitUnavailable");
+                errorMsgOut = QStringLiteral("Polkit authority unavailable for schedule policy '%1'.").arg(kPolkitSchedule);
+                break;
+            case nova::appkit::PolkitHelper::AuthResult::CallerIdentityInvalid:
+                recordAuditEvent(QStringLiteral("Rejected invalid caller for schedule update (%1)").arg(freq));
+                errorNameOut = QStringLiteral("org.novaos.Backup1.Error.InvalidCaller");
+                errorMsgOut = m_polkit.lastAuthError().isEmpty()
+                                 ? QStringLiteral("Caller D-Bus identity could not be verified.")
+                                 : m_polkit.lastAuthError();
+                break;
+            case nova::appkit::PolkitHelper::AuthResult::NeedsAuthOrAuthorized:
+                recordAuditEvent(QStringLiteral("Polkit authentication required for schedule (%1)").arg(freq));
+                errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
+                errorMsgOut = QStringLiteral("Polkit authentication did not complete for '%1'.").arg(kPolkitSchedule);
+                break;
+            case nova::appkit::PolkitHelper::AuthResult::Denied:
+            default:
+                recordAuditEvent(QStringLiteral("Polkit denied schedule policy update (%1)").arg(freq));
+                errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
+                errorMsgOut = QStringLiteral("Polkit authorization denied for '%1'.").arg(kPolkitSchedule);
+                break;
+            }
+            return {};
+        }
+    } else if (!verifyUnprivilegedCaller(callerBusName, errorNameOut, errorMsgOut)) {
+        return {};
     }
 
     m_prefs.setValue(QStringLiteral("schedule/frequency"), freq);
@@ -947,7 +1196,11 @@ QString BackupService::keyringActionOp(const QString& action,
                                        const QString& profileId,
                                        const QString& passphrase,
                                        QString& errorNameOut,
-                                       QString& errorMsgOut) {
+                                       QString& errorMsgOut,
+                                       const QString& callerBusName) {
+    if (!verifyUnprivilegedCaller(callerBusName, errorNameOut, errorMsgOut)) {
+        return {};
+    }
     if (action == QLatin1String("lookup")) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.AccessDenied");
         errorMsgOut = QStringLiteral("Plaintext passphrase export over D-Bus is restricted.");
@@ -958,23 +1211,24 @@ QString BackupService::keyringActionOp(const QString& action,
         errorMsgOut = QStringLiteral("Invalid keyring operation.");
         return {};
     }
-    if (hasControlOrTraversal(profileId) || profileId.isEmpty()) {
+    if (hasControlOrTraversal(profileId) || profileId.isEmpty() || profileId.size() > 128) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.InvalidArgument");
         errorMsgOut = QStringLiteral("Invalid keyring profile ID.");
         return {};
     }
-    QJsonObject req;
-    req.insert(QStringLiteral("op"),
-               action == QLatin1String("store") ? QStringLiteral("keyring_store")
-                                                : QStringLiteral("keyring_lookup"));
-    req.insert(QStringLiteral("profileId"), profileId);
-    if (!passphrase.isEmpty()) {
-        req.insert(QStringLiteral("passphrase"), passphrase);
+    if (passphrase.isEmpty() || passphrase.size() > 4096) {
+        errorNameOut = QStringLiteral("org.novaos.Backup1.Error.InvalidArgument");
+        errorMsgOut = QStringLiteral("Keyring passphrase must be 1..4096 characters.");
+        return {};
     }
+    QJsonObject req;
+    req.insert(QStringLiteral("op"), QStringLiteral("keyring_store"));
+    req.insert(QStringLiteral("profileId"), profileId);
+    req.insert(QStringLiteral("passphrase"), passphrase);
     bool failed = false;
     QByteArray payload = serializeCompact(req);
     const QByteArray line = queryWorkerJson(payload, failed);
-    payload.fill('\0');
+    scrubBytes(payload);
     if (failed || line.isEmpty()) {
         errorNameOut = QStringLiteral("org.novaos.Backup1.Error.WorkerFailed");
         errorMsgOut = QStringLiteral("Keyring request timed out.");

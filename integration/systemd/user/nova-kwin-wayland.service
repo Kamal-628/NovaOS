@@ -1,0 +1,14 @@
+[Unit]
+Description=KWin Wayland Compositor for Nova OS
+PartOf=graphical-session.target
+Before=nova-shell.service
+ConditionFileIsExecutable=/usr/bin/kwin_wayland
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/kwin_wayland --exit-with-session=/usr/bin/nova-shell
+Restart=no
+TimeoutStopSec=5
+
+[Install]
+WantedBy=nova-session.target

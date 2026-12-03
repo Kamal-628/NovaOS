@@ -1,0 +1,41 @@
+name: VM / ISO Test Report
+description: Share results from booting or testing a Nova OS Live ISO in QEMU, VirtualBox, or another VM.
+title: "[VM Test]: "
+labels: ["testing", "iso"]
+body:
+  - type: dropdown
+    id: hypervisor
+    attributes:
+      label: Virtual Machine / Hypervisor
+      options:
+        - QEMU / KVM + OVMF (UEFI)
+        - QEMU (TCG software emulation)
+        - VirtualBox
+        - GNOME Boxes / virt-manager
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: iso_version
+    attributes:
+      label: ISO filename / Release tag
+      placeholder: "e.g., NovaOS-Live-x86_64.iso (v0.1.0-alpha)"
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Boot & session stages observed
+      options:
+        - label: Reached GRUB boot menu
+        - label: Kernel & initramfs booted into LiveOS
+        - label: Reached SDDM / Wayland desktop session (`nova-shell`)
+        - label: Tested native apps (Terminal, Finder, Settings, etc.)
+        - label: Tested installer (Anaconda Web UI) inside VM
+  - type: textarea
+    id: notes
+    attributes:
+      label: Observations, failures, and logs
+      description: Describe what worked, what failed, and attach serial/journal output if available.
+    validations:
+      required: true

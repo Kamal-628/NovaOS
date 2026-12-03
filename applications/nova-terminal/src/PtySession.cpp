@@ -10,6 +10,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
+#include <poll.h>
 #include <pty.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -110,6 +111,7 @@ bool PtySession::start(const QString& workingDir, const QString& shellOverride) 
     m_masterFd = masterFd;
     m_childPid = pid;
     m_running = true;
+    m_bracketedPaste = false;
     m_title = QFileInfo(shell).fileName();
 
     m_readNotifier = new QSocketNotifier(m_masterFd, QSocketNotifier::Read, this);
@@ -156,6 +158,10 @@ void PtySession::stop() {
         m_running = false;
         emit runningChanged();
     }
+    if (m_bracketedPaste) {
+        m_bracketedPaste = false;
+        emit bracketedPasteChanged();
+    }
 }
 
 void PtySession::onMasterReadable() {
@@ -194,6 +200,13 @@ void PtySession::onMasterReadable() {
 void PtySession::handleCsiSequence(QChar finalChar) {
     if (finalChar == QLatin1Char('h') || finalChar == QLatin1Char('l')) {
         const bool enter = (finalChar == QLatin1Char('h'));
+        if (m_csiBuffer == QLatin1String("?2004")) {
+            if (m_bracketedPaste != enter) {
+                m_bracketedPaste = enter;
+                emit bracketedPasteChanged();
+            }
+            return;
+        }
         if (m_csiBuffer == QLatin1String("?1049") ||
             m_csiBuffer == QLatin1String("?1047") ||
             m_csiBuffer == QLatin1String("?47")) {
@@ -344,16 +357,77 @@ void PtySession::processStreamBytes(const QByteArray& raw) {
     }
 }
 
-void PtySession::sendRawBytes(const QByteArray& bytes) {
+bool PtySession::sendRawBytes(const QByteArray& bytes) {
     if (!m_running || m_masterFd < 0 || bytes.isEmpty()) {
-        return;
+        return false;
     }
-    const ssize_t written = ::write(m_masterFd, bytes.constData(), static_cast<size_t>(bytes.size()));
-    Q_UNUSED(written);
+
+    qsizetype offset = 0;
+    int waitAttempts = 0;
+    constexpr int kMaxPollAttempts = 50;
+
+    while (offset < bytes.size()) {
+        const ssize_t written = ::write(
+            m_masterFd,
+            bytes.constData() + offset,
+            static_cast<size_t>(bytes.size() - offset));
+        if (written > 0) {
+            offset += static_cast<qsizetype>(written);
+            waitAttempts = 0;
+            continue;
+        }
+        if (written < 0 && errno == EINTR) {
+            continue;
+        }
+        if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (++waitAttempts > kMaxPollAttempts) {
+                return false;
+            }
+            struct pollfd pfd {};
+            pfd.fd = m_masterFd;
+            pfd.events = POLLOUT;
+            const int pr = ::poll(&pfd, 1, 100);
+            if (pr < 0 && errno != EINTR) {
+                return false;
+            }
+            continue;
+        }
+        return false;
+    }
+    return true;
 }
 
-void PtySession::sendText(const QString& text) {
-    sendRawBytes(text.toUtf8());
+bool PtySession::sendText(const QString& text) {
+    return sendRawBytes(text.toUtf8());
+}
+
+bool PtySession::pasteText(const QString& text) {
+    if (!m_running || m_masterFd < 0 || text.isEmpty()) {
+        return false;
+    }
+
+    QString sanitized = text;
+    sanitized.remove(QChar(0));
+    sanitized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    sanitized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    if (sanitized.isEmpty()) {
+        return false;
+    }
+
+    if (m_bracketedPaste) {
+        // Prevent embedded bracketed-paste end/start markers from escaping the paste block.
+        sanitized.remove(QStringLiteral("\x1b[200~"));
+        sanitized.remove(QStringLiteral("\x1b[201~"));
+        if (sanitized.isEmpty()) {
+            return false;
+        }
+        const QByteArray payload = QByteArrayLiteral("\x1b[200~") +
+                                   sanitized.toUtf8() +
+                                   QByteArrayLiteral("\x1b[201~");
+        return sendRawBytes(payload);
+    }
+
+    return sendRawBytes(sanitized.toUtf8());
 }
 
 void PtySession::resizePty(int cols, int rows) {

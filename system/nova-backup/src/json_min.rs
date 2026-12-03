@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::ptr;
 
 const MAX_JSON_DEPTH: usize = 32;
 
@@ -60,6 +61,35 @@ impl JsonValue {
 
     pub fn get(&self, key: &str) -> Option<&JsonValue> {
         self.as_object()?.get(key)
+    }
+}
+
+/// Scrubs all string buffers inside a parsed `JsonValue` tree via volatile zero writes.
+pub fn zeroize_json_value(val: &mut JsonValue) {
+    match val {
+        JsonValue::String(s) => {
+            // SAFETY: replacing string bytes with 0x00 keeps valid UTF-8 before clearing.
+            let bytes = unsafe { s.as_bytes_mut() };
+            for b in bytes {
+                unsafe {
+                    ptr::write_volatile(b, 0);
+                }
+            }
+            s.clear();
+        }
+        JsonValue::Array(arr) => {
+            for item in arr.iter_mut() {
+                zeroize_json_value(item);
+            }
+            arr.clear();
+        }
+        JsonValue::Object(obj) => {
+            for v in obj.values_mut() {
+                zeroize_json_value(v);
+            }
+            obj.clear();
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
     }
 }
 

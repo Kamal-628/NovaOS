@@ -3,8 +3,11 @@
 #include <QDBusAbstractAdaptor>
 #include <QDBusConnection>
 #include <QDBusMessage>
+#include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QProcess>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
@@ -28,7 +31,7 @@ public:
     explicit BackupDbusAdaptor(BackupService* parent);
 
 public slots:
-    QString GetDashboardJson(const QString& destDir);
+    QString GetDashboardJson(const QString& destDir, const QDBusMessage& message);
     QString StartBackup(const QString& destDir,
                         const QStringList& sources,
                         const QString& mode,
@@ -92,7 +95,10 @@ public:
     bool startService(const QString& serviceName = QStringLiteral("org.novaos.Backup1"));
     void stopService();
 
-    QString getDashboardJson(const QString& destDir);
+    QString getDashboardJson(const QString& destDir,
+                             QString& errorNameOut,
+                             QString& errorMsgOut,
+                             const QString& callerBusName = QString());
     QString runBackupOp(const QString& destDir,
                         const QStringList& sources,
                         const QString& mode,
@@ -149,10 +155,19 @@ public:
                             const QString& profileId,
                             const QString& passphrase,
                             QString& errorNameOut,
-                            QString& errorMsgOut);
+                            QString& errorMsgOut,
+                            const QString& callerBusName = QString());
 
     void setWorkerTimeoutMs(int timeoutMs);
+    void setRestorePreviewTtlMs(qint64 ttlMs);
+    void setRestorePreviewMaxEntries(int maxEntries);
     QDBusConnection serviceBus() const { return m_serviceBus; }
+    nova::appkit::PolkitHelper* polkitHelper() { return &m_polkit; }
+
+private:
+    bool verifyUnprivilegedCaller(const QString& callerBusName,
+                                  QString& errName,
+                                  QString& errMsg);
 
 private:
     QString resolveBackupdBinary() const;
@@ -167,13 +182,24 @@ private:
     void recordAuditEvent(const QString& event);
     void enrichDashboard(QString& json);
 
+    struct RestorePreviewEntry {
+        QString token;
+        qint64 issuedMs = 0;
+    };
+
     QDBusConnection m_serviceBus;
     QDBusConnection m_systemBus;
     QString m_backupdExecutable;
     QString m_serviceName;
     bool m_registered = false;
     int m_workerTimeoutMs = 15000;
+    qint64 m_restorePreviewTtlMs = 300000;
+    int m_restorePreviewMaxEntries = 64;
+    QElapsedTimer m_previewClock;
     QStringList m_auditTrail;
+    QHash<QString, RestorePreviewEntry> m_restorePreviewTokens;
+    QStringList m_restorePreviewOrder;
+    QSet<QString> m_requiresFreshPreviewKeys;
     nova::appkit::PolkitHelper m_polkit;
     nova::appkit::NovaNotificationClient m_notifier;
     nova::appkit::NovaPreferences m_prefs;

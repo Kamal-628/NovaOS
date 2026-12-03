@@ -5,6 +5,8 @@ pub mod disk;
 pub mod gpu;
 pub mod memory;
 pub mod profiles;
+#[path = "../../common/safe_cmd.rs"]
+pub mod safe_cmd;
 
 use std::fmt::Write as _;
 

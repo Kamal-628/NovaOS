@@ -1,0 +1,56 @@
+name: Bug Report
+description: Report a bug in Nova OS desktop components, apps, daemons, build scripts, or packaging.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue in Nova OS. Please verify whether the feature is implemented or planned in `docs/FEATURE_MATRIX.md`.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - nova-shell / Wayland / KWin bridge
+        - Design System / NovaAppKit
+        - Native Applications (Finder, Terminal, Preview, Settings, etc.)
+        - Rust Daemons (backup, performance, security, updater)
+        - Build / CMake / Tests
+        - RPM Packaging / Kickstart / Live ISO
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: Clear description of what happened vs. what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run '...'
+        2. Trigger '...'
+        3. Observe error
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Fedora version, kernel, GPU, Wayland/VM setup, and commit hash.
+      placeholder: |
+        - Fedora version: e.g., Fedora 45 x86_64
+        - Environment: Bare metal / QEMU-OVMF / VirtualBox / Container
+        - Commit / Release tag:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or test output
+      render: shell

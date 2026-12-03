@@ -1,14 +1,24 @@
 #include <QtTest>
 
+#include <QClipboard>
 #include <QDir>
 #include <QFile>
+#include <QGuiApplication>
 #include <QImage>
+#include <QMetaObject>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
 #include "nova/appkit/NovaNotificationClient.h"
 #include "nova/appkit/NovaPreferences.h"
+#include "nova/appkit/NovaThemeController.h"
+#include "nova/appkit/NovaWallpaperController.h"
+#include "nova/designsystem/NovaTheme.h"
 
 #include "FinderController.h"
 #include "PreviewController.h"
@@ -205,6 +215,169 @@ private slots:
         terminal.closeAllTabs();
         QCOMPARE(terminal.rowCount(), 0);
         QCOMPARE(terminal.currentChildPid(), -1);
+    }
+
+    void terminalClipboardPasteAndShortcuts() {
+        QClipboard* cb = QGuiApplication::clipboard();
+        QVERIFY(cb != nullptr);
+
+        nova::terminal::TerminalController terminal;
+        // Unavailable/missing active session must fail gracefully.
+        cb->setText(QStringLiteral("NO_SESSION"), QClipboard::Clipboard);
+        QVERIFY(!terminal.pasteFromClipboard());
+        QVERIFY(!terminal.copyToClipboard(QString()));
+
+        QTemporaryDir dirA;
+        QTemporaryDir dirB;
+        QVERIFY(dirA.isValid() && dirB.isValid());
+
+        QCOMPARE(terminal.createTab(dirA.path(), QStringLiteral("/bin/sh")), 0);
+        QCOMPARE(terminal.createTab(dirB.path(), QStringLiteral("/bin/sh")), 1);
+
+        // Empty clipboard must be a safe no-op.
+        cb->clear(QClipboard::Clipboard);
+        QVERIFY(!terminal.pasteFromClipboard());
+
+        // Bracketed paste mode (?2004h / ?2004l) + embedded escape sanitization.
+        auto* tab1 = terminal.sessionAt(1);
+        QVERIFY(tab1 != nullptr);
+        tab1->processStreamBytes(QByteArrayLiteral("\x1b[?2004h"));
+        QVERIFY(tab1->isBracketedPaste());
+
+        // Switch tab 1 into raw `cat` (without bracketed paste) and verify multiline CRLF + large paste.
+        terminal.sendCommandLine(QStringLiteral("stty -echo && cat"));
+        QTRY_VERIFY_WITH_TIMEOUT(terminal.currentOutput().contains(QStringLiteral("stty -echo")), 3000);
+        tab1->processStreamBytes(QByteArrayLiteral("\x1b[?2004l"));
+        QVERIFY(!tab1->isBracketedPaste());
+
+        cb->setText(QStringLiteral("PASTE_LINE_1\r\nPASTE_LINE_2\rPASTE_LINE_3\n"), QClipboard::Clipboard);
+        QVERIFY(terminal.pasteFromClipboard());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            terminal.currentOutput().contains(QStringLiteral("PASTE_LINE_1")) &&
+                terminal.currentOutput().contains(QStringLiteral("PASTE_LINE_2")) &&
+                terminal.currentOutput().contains(QStringLiteral("PASTE_LINE_3")),
+            5000);
+
+        // Tab 0 must remain isolated from pastes sent to focused Tab 1.
+        QVERIFY(!terminal.sessionAt(0)->outputText().contains(QStringLiteral("PASTE_LINE_1")));
+
+        // Large (>4 KiB) multiline paste must not truncate on O_NONBLOCK PTY.
+        const QString bigChunk = QStringLiteral("ROW_ITEM_0123456789ABCDEF\n").repeated(200);
+        const QString taggedBig = QStringLiteral("BIG_START\n") + bigChunk + QStringLiteral("BIG_END\n");
+        cb->setText(taggedBig, QClipboard::Clipboard);
+        QVERIFY(terminal.pasteFromClipboard());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            terminal.currentOutput().contains(QStringLiteral("BIG_START")) &&
+                terminal.currentOutput().contains(QStringLiteral("BIG_END")),
+            5000);
+
+        // copyToClipboard writes selected text and handles empty input safely.
+        QVERIFY(!terminal.copyToClipboard(QString()));
+        QCOMPARE(cb->text(QClipboard::Clipboard), taggedBig);
+        QVERIFY(terminal.copyToClipboard(QStringLiteral("COPIED_SELECTION")));
+        QCOMPARE(cb->text(QClipboard::Clipboard), QStringLiteral("COPIED_SELECTION"));
+
+        terminal.handleKeyInput(Qt::Key_D, Qt::ControlModifier, QString());
+        terminal.closeAllTabs();
+    }
+
+    void terminalQmlPasteButtonShortcutsAndContextMenu() {
+        QClipboard* cb = QGuiApplication::clipboard();
+        QVERIFY(cb != nullptr);
+
+        nova::appkit::NovaPreferences prefs(QStringLiteral("nova-terminal-test"));
+        nova::appkit::NovaThemeController theme(nova::designsystem::NovaTheme::instance(), true);
+        nova::appkit::NovaWallpaperController wallpaper(false);
+        nova::appkit::NovaNotificationClient notifications(QStringLiteral("Nova Terminal Test"));
+        nova::terminal::TerminalController terminal;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QCOMPARE(terminal.createTab(dir.path(), QStringLiteral("/bin/sh")), 0);
+
+        // Start a clean cat reader so pasted lines echo verbatim regardless of bash readline mode.
+        terminal.sendCommandLine(QStringLiteral("stty -echo && cat"));
+        QTRY_VERIFY_WITH_TIMEOUT(terminal.currentOutput().contains(QStringLiteral("stty -echo")), 3000);
+        terminal.sessionAt(0)->processStreamBytes(QByteArrayLiteral("\x1b[?2004l"));
+
+        QQmlApplicationEngine engine;
+        engine.addImportPath(QStringLiteral(NOVA_QML_IMPORT_DIR));
+        engine.rootContext()->setContextProperty(QStringLiteral("novaPreferences"), &prefs);
+        engine.rootContext()->setContextProperty(QStringLiteral("novaThemeController"), &theme);
+        engine.rootContext()->setContextProperty(QStringLiteral("novaWallpaperController"), &wallpaper);
+        engine.rootContext()->setContextProperty(QStringLiteral("novaNotifications"), &notifications);
+        engine.rootContext()->setContextProperty(QStringLiteral("novaCompositorDecorated"), false);
+        engine.rootContext()->setContextProperty(QStringLiteral("terminal"), &terminal);
+        engine.load(QUrl::fromLocalFile(
+            QStringLiteral(NOVA_SOURCE_DIR "/applications/nova-terminal/qml/Main.qml")));
+        QVERIFY(!engine.rootObjects().isEmpty());
+
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+        QVERIFY(window != nullptr);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto findItem = [&](const QString& name) -> QQuickItem* {
+            return window->findChild<QQuickItem*>(name);
+        };
+
+        QQuickItem* pasteBtn = findItem(QStringLiteral("pasteToolbarButton"));
+        QQuickItem* termArea = findItem(QStringLiteral("termArea"));
+        QQuickItem* rightClickArea = findItem(QStringLiteral("termRightClickArea"));
+        QQuickItem* contextMenu = findItem(QStringLiteral("termContextMenu"));
+        QVERIFY(pasteBtn && termArea && rightClickArea && contextMenu);
+
+        // 1. Clicking Paste on empty clipboard fails gracefully.
+        cb->clear(QClipboard::Clipboard);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          pasteBtn->mapToScene(QPointF(pasteBtn->width() / 2, pasteBtn->height() / 2)).toPoint());
+        QCoreApplication::processEvents();
+        QVERIFY(terminal.sessionAt(0)->isRunning());
+
+        // 2. Clicking Paste toolbar button sends clipboard text to focused PTY.
+        cb->setText(QStringLiteral("BTN_PASTE_OK\n"), QClipboard::Clipboard);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          pasteBtn->mapToScene(QPointF(pasteBtn->width() / 2, pasteBtn->height() / 2)).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(terminal.currentOutput().contains(QStringLiteral("BTN_PASTE_OK")), 5000);
+        QVERIFY(termArea->hasActiveFocus());
+
+        // 3. Ctrl+Shift+V sends clipboard text exactly once.
+        cb->setText(QStringLiteral("CSV_PASTE_ONCE\n"), QClipboard::Clipboard);
+        QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(terminal.currentOutput().contains(QStringLiteral("CSV_PASTE_ONCE")), 5000);
+        QCOMPARE(terminal.currentOutput().count(QStringLiteral("CSV_PASTE_ONCE")), 1);
+
+        // 4. Shift+Insert sends clipboard text exactly once.
+        cb->setText(QStringLiteral("SHIFT_INS_ONCE\n"), QClipboard::Clipboard);
+        QTest::keyClick(window, Qt::Key_Insert, Qt::ShiftModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(terminal.currentOutput().contains(QStringLiteral("SHIFT_INS_ONCE")), 5000);
+        QCOMPARE(terminal.currentOutput().count(QStringLiteral("SHIFT_INS_ONCE")), 1);
+
+        // 5. Right-click opens context menu with Copy and Paste, and both actions work.
+        QVERIFY(QMetaObject::invokeMethod(termArea, "selectAll"));
+        QCoreApplication::processEvents();
+        QVERIFY(!termArea->property("selectedText").toString().isEmpty());
+
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier,
+                          rightClickArea->mapToScene(QPointF(60, 60)).toPoint());
+        QCoreApplication::processEvents();
+        QVERIFY(contextMenu->property("open").toBool());
+        const QVariantList items = contextMenu->property("menuItems").toList();
+        QCOMPARE(items.size(), 2);
+        QCOMPARE(items.at(0).toMap().value(QStringLiteral("actionId")).toString(), QStringLiteral("copy"));
+        QCOMPARE(items.at(0).toMap().value(QStringLiteral("enabled")).toBool(), true);
+        QCOMPARE(items.at(1).toMap().value(QStringLiteral("actionId")).toString(), QStringLiteral("paste"));
+        QCOMPARE(items.at(1).toMap().value(QStringLiteral("enabled")).toBool(), true);
+
+        QMetaObject::invokeMethod(contextMenu, "triggered", Q_ARG(QString, QStringLiteral("copy")));
+        QMetaObject::invokeMethod(contextMenu, "hideMenu");
+        QCoreApplication::processEvents();
+        QVERIFY(cb->text(QClipboard::Clipboard).contains(QStringLiteral("SHIFT_INS_ONCE")));
+
+        cb->setText(QStringLiteral("MENU_PASTE_OK\n"), QClipboard::Clipboard);
+        QMetaObject::invokeMethod(contextMenu, "triggered", Q_ARG(QString, QStringLiteral("paste")));
+        QTRY_VERIFY_WITH_TIMEOUT(terminal.currentOutput().contains(QStringLiteral("MENU_PASTE_OK")), 5000);
+
+        terminal.closeAllTabs();
     }
 
     void previewImageTextUnsupportedAndPdf() {

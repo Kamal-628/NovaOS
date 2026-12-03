@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.novaos.Shell1
+Exec=/usr/bin/nova-shell
+SystemdService=nova-shell.service

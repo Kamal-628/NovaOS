@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.novaos.Backup1
+Exec=/usr/bin/nova-backup-daemon
+SystemdService=nova-backup-daemon.service

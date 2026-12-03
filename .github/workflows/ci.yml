@@ -11,46 +11,76 @@ jobs:
     name: Build & Test C++20 / Qt 6 Desktop
     runs-on: ubuntu-latest
     container:
-      image: fedora:42
+      image: fedora:43
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Fedora build dependencies
+      - name: Install Fedora build and test dependencies
         run: |
           dnf5 install -y \
             cmake ninja-build gcc-c++ \
             qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwayland-devel \
-            qt6-qtsvg-devel qt6-qttools-devel gtest-devel
+            qt6-qtsvg-devel qt6-qttools-devel wayland-devel gtest-devel \
+            rust cargo openssl-devel dbus-daemon poppler-utils \
+            python3-kickstart checkpolicy policycoreutils
+
+      - name: Build Rust worker binaries (required by C++ daemon tests)
+        run: cargo build --manifest-path system/Cargo.toml --jobs 2
 
       - name: Configure (ci-release)
         run: cmake --preset ci-release
 
       - name: Build
-        run: cmake --build --preset ci-release
+        run: cmake --build --preset ci-release --parallel 2
 
       - name: Run CTest (Unit & QML QuickTest)
         env:
           QT_QPA_PLATFORM: offscreen
-        run: ctest --preset ci-release
+        run: ctest --preset ci-release --parallel 1 --output-on-failure
 
   rust-services:
     name: Build, Lint & Test Rust Services
     runs-on: ubuntu-latest
     container:
-      image: fedora:42
+      image: fedora:43
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        run: dnf5 install -y rust cargo clippy rustfmt
+      - name: Install Rust toolchain and OpenSSL headers
+        run: dnf5 install -y rust cargo clippy rustfmt openssl-devel
 
       - name: Check formatting
         run: cargo fmt --manifest-path system/Cargo.toml --all -- --check
 
       - name: Run clippy
-        run: cargo clippy --manifest-path system/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path system/Cargo.toml --all-targets --jobs 2 -- -D warnings
 
       - name: Run unit tests
-        run: cargo test --manifest-path system/Cargo.toml --all
+        run: cargo test --manifest-path system/Cargo.toml --all --jobs 2
+
+  packaging-and-scripts:
+    name: Validate Scripts, Kickstarts, and RPM Specs
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:43
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install validation tools
+        run: dnf5 install -y bash python3-kickstart rpm-build
+
+      - name: Validate shell script syntax
+        run: |
+          find . -path ./build -prune -o -path ./system/target -prune -o -path ./.git -prune -o -name '*.sh' -print \
+            | sort | xargs -I{} bash -n "{}"
+          bash -n integration/session/nova-wayland-session
+          sh -n installer/anaconda/nova-webui-opener
+
+      - name: Validate Kickstart configurations
+        run: ./installer/scripts/validate-kickstart.sh
+
+      - name: Validate RPM spec files
+        run: ./packages/rpm/validate-specs.sh

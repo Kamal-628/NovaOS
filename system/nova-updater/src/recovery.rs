@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use crate::btrfs::{check_boot_entries_directory, parse_cmdline_root_subvol, BtrfsTelemetry};
 use crate::dnf5::DnfTelemetry;
@@ -158,9 +157,8 @@ pub fn collect_recovery_telemetry(btrfs: &BtrfsTelemetry, dnf: &DnfTelemetry) ->
             })
             .unwrap_or(false);
 
-    let grubby_present = Command::new("grubby")
-        .arg("--version")
-        .output()
+    let grubby_present = crate::safe_cmd::trusted_command("grubby")
+        .and_then(|mut c| c.arg("--version").output().map_err(|e| e.to_string()))
         .map(|o| o.status.success())
         .unwrap_or(false);
 

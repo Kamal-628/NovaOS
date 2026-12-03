@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GpuDevice {
@@ -143,13 +142,16 @@ pub fn collect_gpu_overview() -> GpuOverview {
     let cards = discover_drm_cards(Path::new("/sys/class/drm"));
     let nvml_present = Path::new("/usr/lib64/libnvidia-ml.so.1").exists()
         || Path::new("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1").exists();
-    let nvidia_smi_out = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
+    let nvidia_smi_out = crate::safe_cmd::trusted_command("nvidia-smi")
         .ok()
+        .and_then(|mut cmd| {
+            cmd.args([
+                "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw",
+                "--format=csv,noheader,nounits",
+            ])
+            .output()
+            .ok()
+        })
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
@@ -307,11 +309,7 @@ pub fn collect_gpu_overview() -> GpuOverview {
     }
 
     let hybrid_graphics = has_physical_igpu && has_physical_dgpu;
-    let switcheroo_ok = Command::new("which")
-        .arg("switcherooctl")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+    let switcheroo_ok = crate::safe_cmd::resolve_trusted_binary("switcherooctl").is_some();
     let offload_supported = hybrid_graphics && switcheroo_ok;
     let offload_summary = if offload_supported {
         "Hybrid graphics detected · switcherooctl PRIME offload supported (per-app launch uses switcherooctl / DRI_PRIME)"

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Nova OS (Wayland)
+Comment=Nova OS desktop session powered by KWin Wayland and nova-shell
+Exec=/usr/bin/nova-wayland-session
+TryExec=/usr/bin/nova-shell
+DesktopNames=Nova;KDE
+Keywords=wayland;nova;kwin;desktop;

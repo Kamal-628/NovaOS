@@ -1,6 +1,9 @@
 # Nova OS Packaging (`packages/`)
 
-**Status:** Planned (Phase 7 — see [ADR-0001](../docs/decisions/ADR-0001-distribution-foundation.md)).
+Modular Fedora Linux (`x86_64`) RPM specifications and Flatpak/repository scaffolding:
 
-- `rpm/` — Will store Fedora RPM `.spec` files and `mock` chroot configs (`nova-x86_64.cfg`).
-- `flatpak/` — Will store `NovaHub` Flatpak app manifests.
+- `rpm/novaos.spec` — Modular RPM spec separating `nova-design-system`, `nova-shell`, `nova-apps`, `nova-daemons`, `nova-selinux`, `nova-installer-config`, and umbrella `novaos`.
+- `rpm/nova-release.spec` — Standalone release metadata and systemd user preset defaults (`os-release.d`, `80-nova-session.preset`).
+- `rpm/mock/nova-x86_64.cfg` — `mock` chroot configuration for clean offline/isolated RPM builds.
+- `rpm/validate-specs.sh` — Non-destructive validator running `rpmspec -P`, `rpmbuild -bs` in a temporary `/tmp` topdir, and `rpmlint` if available.
+- `flatpak/` — Reserved for `NovaHub` Flatpak app manifests.

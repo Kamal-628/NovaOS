@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use crate::states::CheckState;
 
@@ -122,15 +121,15 @@ pub fn collect_selinux_telemetry() -> SelinuxTelemetry {
     let enforce_path = Path::new("/sys/fs/selinux/enforce");
     let sysfs_enforce = fs::read_to_string(enforce_path).ok();
 
-    let sestatus_out = Command::new("sestatus")
-        .output()
+    let sestatus_out = crate::safe_cmd::trusted_command("sestatus")
         .ok()
+        .and_then(|mut c| c.output().ok())
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string());
 
-    let getenforce_out = Command::new("getenforce")
-        .output()
+    let getenforce_out = crate::safe_cmd::trusted_command("getenforce")
         .ok()
+        .and_then(|mut c| c.output().ok())
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string());
 
@@ -217,10 +216,11 @@ pub fn collect_selinux_telemetry() -> SelinuxTelemetry {
     let (avc_state, avc_summary, recent_avc_denials) =
         match fs::metadata("/var/log/audit/audit.log") {
             Ok(_) => match fs::File::open("/var/log/audit/audit.log") {
-                Ok(_) => match Command::new("ausearch")
-                    .args(["-m", "avc", "-ts", "recent"])
-                    .output()
-                {
+                Ok(_) => match crate::safe_cmd::trusted_command("ausearch").and_then(|mut c| {
+                    c.args(["-m", "avc", "-ts", "recent"])
+                        .output()
+                        .map_err(|e| e.to_string())
+                }) {
                     Ok(out) if out.status.success() => {
                         let denials = parse_avc_denials(&String::from_utf8_lossy(&out.stdout));
                         let summary = if denials.is_empty() {

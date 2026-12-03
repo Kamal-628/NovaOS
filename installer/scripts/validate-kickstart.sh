@@ -54,6 +54,19 @@ for ks_file in "${FILES[@]}"; do
         FAILED=1
     fi
 
+    if [[ "$(basename "${ks_file}")" == *live* ]]; then
+        if ! grep -qE '^\s*(shutdown|reboot)\b' "${ks_file}"; then
+            echo "FAIL [live-unattended]: ${ks_file} must set 'shutdown' or 'reboot' so Anaconda ProgressSpoke exits cleanly" >&2
+            FAILED=1
+        fi
+        for req_pkg in dracut-live kernel; do
+            if ! grep -qE "^\s*${req_pkg}\b" "${ks_file}"; then
+                echo "FAIL [live-packages]: ${ks_file} must include '${req_pkg}' in %packages" >&2
+                FAILED=1
+            fi
+        done
+    fi
+
     # 2. Syntax validation via ksvalidator or python3-kickstart
     if [ "${VALIDATOR_MODE}" = "ksvalidator" ]; then
         if ! ksvalidator --version "${KS_VERSION}" "${ks_file}"; then

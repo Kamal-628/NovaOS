@@ -1,0 +1,15 @@
+[Unit]
+Description=Nova OS Security Posture D-Bus Service
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.novaos.Security1
+ExecStart=/usr/bin/nova-security-daemon
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=nova-session.target

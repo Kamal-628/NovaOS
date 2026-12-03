@@ -6,10 +6,11 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::ptr;
 
 use crate::fd_safe::{DirFd, LinkOutcome};
+use crate::safe_cmd::trusted_command;
 
 pub const LINUX_O_NOFOLLOW: i32 = 0o400_000;
 
@@ -638,37 +639,6 @@ fn stream_encrypt_to_writer(
     Ok((hex_encode(&digest), total_bytes))
 }
 
-/// Streams an already-opened `reader` into chunked AEAD `NVBK1` format at `dst`.
-pub fn encrypt_file_handle_streaming(
-    reader: &mut File,
-    label: &Path,
-    dst: &Path,
-    key: &ZeroizingKey,
-    salt: &[u8; SALT_LEN],
-    context_tag: &[u8],
-) -> Result<(String, u64), String> {
-    let parent = dst
-        .parent()
-        .ok_or_else(|| format!("Invalid blob target path: {}", dst.display()))?;
-    let fname = dst
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| format!("Invalid blob filename: {}", dst.display()))?;
-    let dir_fd = DirFd::open_root(parent)?;
-    encrypt_file_handle_into_dir(reader, label, &dir_fd, fname, key, salt, context_tag)
-}
-
-pub fn encrypt_file_streaming(
-    src: &Path,
-    dst: &Path,
-    key: &ZeroizingKey,
-    salt: &[u8; SALT_LEN],
-    context_tag: &[u8],
-) -> Result<(String, u64), String> {
-    let mut reader = open_nofollow_read(src)?;
-    encrypt_file_handle_streaming(&mut reader, src, dst, key, salt, context_tag)
-}
-
 /// Streams an already-opened `NVBK1` `reader` handle into optional `dst`, verifying GCM tags,
 /// final chunk marker, and plaintext SHA-256.
 pub fn decrypt_and_verify_handle(
@@ -840,8 +810,10 @@ pub fn crypto_backend_summary() -> String {
 
 /// Optional `org.freedesktop.secrets` lookup via `secret-tool` (passes zero args/secrets in ps).
 pub fn secret_tool_available() -> bool {
-    Command::new("secret-tool")
-        .arg("--version")
+    let Ok(mut cmd) = trusted_command("secret-tool") else {
+        return false;
+    };
+    cmd.arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -851,6 +823,7 @@ pub fn secret_tool_available() -> bool {
 
 pub fn store_passphrase_in_keyring(profile_id: &str, passphrase: &str) -> Result<(), String> {
     if profile_id.is_empty()
+        || profile_id.starts_with('-')
         || !profile_id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
@@ -860,7 +833,8 @@ pub fn store_passphrase_in_keyring(profile_id: &str, passphrase: &str) -> Result
     if passphrase.is_empty() {
         return Err("Cannot store empty passphrase".to_string());
     }
-    let mut child = Command::new("secret-tool")
+    let mut cmd = trusted_command("secret-tool")?;
+    let mut child = cmd
         .args([
             "store",
             "--label=Nova Backup Passphrase",
@@ -895,13 +869,15 @@ pub fn store_passphrase_in_keyring(profile_id: &str, passphrase: &str) -> Result
 
 pub fn lookup_passphrase_in_keyring(profile_id: &str) -> Result<String, String> {
     if profile_id.is_empty()
+        || profile_id.starts_with('-')
         || !profile_id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
     {
         return Err("Invalid keyring profile ID".to_string());
     }
-    let out = Command::new("secret-tool")
+    let mut cmd = trusted_command("secret-tool")?;
+    let out = cmd
         .args([
             "lookup",
             "application",

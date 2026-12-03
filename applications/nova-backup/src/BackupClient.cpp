@@ -142,7 +142,13 @@ void BackupClient::refreshNow() {
         watcher->deleteLater();
 
         if (reply.isError()) {
-            m_serviceAvailable = false;
+            const auto errType = reply.error().type();
+            if (errType == QDBusError::ServiceUnknown || errType == QDBusError::NoServer ||
+                errType == QDBusError::NoReply || errType == QDBusError::Disconnected) {
+                m_serviceAvailable = false;
+            } else {
+                m_serviceAvailable = true;
+            }
             m_lastError = reply.error().message();
             emit errorChanged();
             emit dashboardUpdated();
@@ -336,6 +342,13 @@ void BackupClient::executeRestore(const QString& backupId,
         watcher->deleteLater();
         if (reply.isError()) {
             m_actionStatus = reply.error().message();
+            if (reply.error().name() == QLatin1String("org.novaos.Backup1.Error.Conflict")) {
+                m_hasPendingConflict = false;
+                m_conflictList.clear();
+                m_previewSummary = QStringLiteral(
+                    "Conflict: destination changed since preview or overwrite unconfirmed — run Preview Restore again.");
+                emit restorePreviewChanged();
+            }
         } else {
             const QJsonObject obj = QJsonDocument::fromJson(reply.value().toUtf8()).object();
             m_actionStatus = obj.value(QStringLiteral("detail")).toString();

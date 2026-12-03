@@ -1,0 +1,21 @@
+name: Feature / Improvement Proposal
+description: Suggest an improvement, bug fix direction, or contribution aligned with Nova OS scope.
+title: "[Proposal]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Note: Nova OS is currently in maintenance/experimental stabilization mode for its existing scope. Please check `docs/ROADMAP.md` and `docs/FEATURE_MATRIX.md` first.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary of proposal
+    validations:
+      required: true
+  - type: textarea
+    id: rationale
+    attributes:
+      label: Why this helps contributors or testers
+    validations:
+      required: true

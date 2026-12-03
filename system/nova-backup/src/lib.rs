@@ -8,6 +8,8 @@ pub mod fd_safe;
 pub mod json_min;
 pub mod restore;
 pub mod retention_sched;
+#[path = "../../common/safe_cmd.rs"]
+pub mod safe_cmd;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -176,11 +178,12 @@ pub fn preview_restore_to_json(res: Result<RestorePreviewResult, String>) -> Str
             let mut j = String::with_capacity(1024);
             let _ = write!(
                 j,
-                "{{\"ok\":true,\"backupId\":\"{}\",\"integrityVerified\":{},\"itemCount\":{},\"conflictCount\":{},\"conflicts\":",
+                "{{\"ok\":true,\"backupId\":\"{}\",\"integrityVerified\":{},\"itemCount\":{},\"conflictCount\":{},\"previewToken\":\"{}\",\"conflicts\":",
                 escape_json(&p.backup_id),
                 p.integrity_verified,
                 p.item_count,
                 p.conflict_count,
+                escape_json(&p.preview_token),
             );
             json_min::push_json_str_array(&mut j, &p.conflicts);
             j.push('}');
@@ -241,7 +244,7 @@ mod tests {
         assert!(!is_safe_restore_destination("/usr"));
         assert!(!is_safe_restore_destination("/home/user/../etc"));
         assert!(!is_safe_restore_destination("relative/path"));
-        assert!(is_safe_restore_destination("/home/samuel/Documents"));
+        assert!(is_safe_restore_destination("/home/user/Documents"));
     }
 
     #[test]
@@ -867,10 +870,11 @@ mod tests {
         let lock_file = repo_root.join(".nova-backup.lock");
         let lock_marker = root.join("flock_done");
 
-        let mut child = std::process::Command::new("flock")
+        let mut child = crate::safe_cmd::trusted_command("flock")
+            .expect("flock command available")
             .arg("-x")
             .arg(&lock_file)
-            .arg("sh")
+            .arg(crate::safe_cmd::resolve_trusted_binary("sh").expect("sh available"))
             .arg("-c")
             .arg(format!("sleep 0.35; touch '{}'", lock_marker.display()))
             .spawn()
@@ -1203,7 +1207,11 @@ mod tests {
         assert_eq!(inc.meta.parent_id, full.meta.id);
 
         let verify = engine::verify_backup(&dest, &inc.meta.id, Some(pass));
-        assert!(verify.valid, "Incremental verification failed: {}", verify.detail);
+        assert!(
+            verify.valid,
+            "Incremental verification failed: {}",
+            verify.detail
+        );
 
         let restored = restore::execute_restore(
             &dest,
@@ -1223,6 +1231,639 @@ mod tests {
             fs::read(out_inc.join("src/changing.txt")).unwrap(),
             b"version 2 updated"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hardens_json_zeroization_and_rejects_ancestor_symlink_toctou() {
+        let mut parsed =
+            crate::json_min::parse_json("{\"op\":\"run_backup\",\"passphrase\":\"top-secret-42\"}")
+                .unwrap();
+        crate::json_min::zeroize_json_value(&mut parsed);
+        assert!(parsed.get("passphrase").is_none());
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root =
+            std::env::temp_dir().join(format!("nova-bk-toctou-{}-{}", std::process::id(), nanos));
+        let _ = fs::remove_dir_all(&root);
+        let real_dir = root.join("real");
+        let link_alias = root.join("alias");
+        let sub_inside_real = real_dir.join("nested");
+        fs::create_dir_all(&sub_inside_real).unwrap();
+        std::os::unix::fs::symlink(&real_dir, &link_alias).unwrap();
+
+        let src_ok = root.join("src");
+        fs::create_dir_all(&src_ok).unwrap();
+        fs::write(src_ok.join("doc.txt"), b"hello").unwrap();
+
+        let via_ancestor_link = link_alias.join("nested");
+        let bad_dest = engine::run_backup(
+            &[src_ok.to_string_lossy().to_string()],
+            &via_ancestor_link,
+            engine::BackupMode::Full,
+            None,
+            None,
+        );
+        assert!(bad_dest.is_err());
+
+        let bad_src = engine::run_backup(
+            &[via_ancestor_link.to_string_lossy().to_string()],
+            &real_dir,
+            engine::BackupMode::Full,
+            None,
+            None,
+        );
+        assert!(bad_src.is_err());
+
+        // Symlinked nova-backups/snapshots inside dest must fail closed via openat(O_NOFOLLOW).
+        let dest_sym = root.join("dest-sym-snap");
+        let decoy_snaps = root.join("decoy-snaps");
+        fs::create_dir_all(&decoy_snaps).unwrap();
+        let sym_repo = dest_sym.join("nova-backups");
+        fs::create_dir_all(&sym_repo).unwrap();
+        std::os::unix::fs::symlink(&decoy_snaps, sym_repo.join("snapshots")).unwrap();
+        let bad_repo_sym = engine::run_backup(
+            &[src_ok.to_string_lossy().to_string()],
+            &dest_sym,
+            engine::BackupMode::Full,
+            None,
+            None,
+        );
+        assert!(bad_repo_sym.is_err());
+
+        // Real backup & space/df query work with special characters and leading '-' directories.
+        let special_root = root.join("-O'Brien (v1) [x86_64] & café");
+        let special_src = special_root.join("src");
+        let special_dest = special_root.join("dest");
+        fs::create_dir_all(&special_src).unwrap();
+        fs::create_dir_all(&special_dest).unwrap();
+        fs::write(special_src.join("data & 'quote'.txt"), b"ok").unwrap();
+        let special_ok = engine::run_backup(
+            &[special_src.to_string_lossy().to_string()],
+            &special_dest,
+            engine::BackupMode::Full,
+            None,
+            None,
+        );
+        assert!(special_ok.is_ok());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_restore_overwrite_races_creation_replacement_symlink_and_dir_sub() {
+        let root = temp_workspace("restore_race_matrix");
+        let src = root.join("src");
+        let dest = root.join("dest");
+        let out = root.join("out");
+        let outside = root.join("outside_precious.txt");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::create_dir_all(out.join("src")).unwrap();
+        fs::write(&outside, b"OUTSIDE_KEEP").unwrap();
+        fs::write(src.join("a.txt"), b"backup a").unwrap();
+        fs::write(src.join("b.txt"), b"backup b").unwrap();
+
+        let bk = engine::run_backup(
+            &[src.to_string_lossy().to_string()],
+            &dest,
+            engine::BackupMode::Full,
+            None,
+            None,
+        )
+        .unwrap();
+
+        let target_a = out.join("src/a.txt");
+        let target_b = out.join("src/b.txt");
+
+        // A1. Preview sees a.txt conflicting & b.txt missing; concurrent creation of b.txt after preview must fail even with confirmOverwrite=true.
+        fs::write(&target_a, b"existing a v1").unwrap();
+        let p1 =
+            restore::preview_restore(&dest, &bk.meta.id, None, Some(out.to_str().unwrap()), None)
+                .unwrap();
+        assert_eq!(p1.conflict_count, 1);
+        assert!(!p1.preview_token.is_empty());
+
+        fs::write(&target_b, b"created after preview").unwrap();
+        let err_a1 = restore::execute_restore_with_preview(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            Some(&p1.preview_token),
+        )
+        .unwrap_err();
+        assert!(err_a1.contains("ConflictConfirmationRequired"));
+        assert_eq!(fs::read(&target_b).unwrap(), b"created after preview");
+
+        // A2. Fresh preview includes both; content/inode replacement after preview must fail.
+        let p2 =
+            restore::preview_restore(&dest, &bk.meta.id, None, Some(out.to_str().unwrap()), None)
+                .unwrap();
+        assert_eq!(p2.conflict_count, 2);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        fs::write(&target_a, b"replaced after p2 with longer body").unwrap();
+        let err_a2 = restore::execute_restore_with_preview(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            Some(&p2.preview_token),
+        )
+        .unwrap_err();
+        assert!(err_a2.contains("ConflictConfirmationRequired"));
+        assert_eq!(
+            fs::read(&target_a).unwrap(),
+            b"replaced after p2 with longer body"
+        );
+
+        // A3. Symlink substitution after preview must fail and leave external target intact.
+        let p3 =
+            restore::preview_restore(&dest, &bk.meta.id, None, Some(out.to_str().unwrap()), None)
+                .unwrap();
+        fs::remove_file(&target_a).unwrap();
+        symlink(&outside, &target_a).unwrap();
+        let err_a3 = restore::execute_restore_with_preview(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            Some(&p3.preview_token),
+        )
+        .unwrap_err();
+        assert!(err_a3.contains("ConflictConfirmationRequired"));
+        assert_eq!(fs::read(&outside).unwrap(), b"OUTSIDE_KEEP");
+
+        // A4. Directory substitution after preview must fail and preserve directory contents.
+        fs::remove_file(&target_a).unwrap();
+        fs::write(&target_a, b"regular again").unwrap();
+        let p4 =
+            restore::preview_restore(&dest, &bk.meta.id, None, Some(out.to_str().unwrap()), None)
+                .unwrap();
+        fs::remove_file(&target_a).unwrap();
+        fs::create_dir_all(&target_a).unwrap();
+        fs::write(target_a.join("keep_dir_child.txt"), b"dir child").unwrap();
+        let err_a4 = restore::execute_restore_with_preview(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            Some(&p4.preview_token),
+        )
+        .unwrap_err();
+        assert!(err_a4.contains("ConflictConfirmationRequired"));
+        assert_eq!(
+            fs::read(target_a.join("keep_dir_child.txt")).unwrap(),
+            b"dir child"
+        );
+
+        // B1. Mid-execution concurrent creation race of missing file b.txt while confirmOverwrite=true.
+        fs::remove_dir_all(&target_a).unwrap();
+        fs::remove_file(&target_b).unwrap();
+        fs::write(&target_a, b"a confirmed").unwrap();
+        let err_b1 = restore::execute_restore_with_hooks(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            None,
+            Some(&|idx: usize| {
+                if idx == 1 {
+                    let _ = fs::write(&target_b, b"mid-flight created b");
+                }
+            }),
+        )
+        .unwrap_err();
+        assert!(err_b1.contains("ConflictConfirmationRequired"));
+        assert_eq!(fs::read(&target_b).unwrap(), b"mid-flight created b");
+
+        // B2. Mid-execution replacement of confirmed file a.txt.
+        let err_b2 = restore::execute_restore_with_hooks(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            None,
+            Some(&|idx: usize| {
+                if idx == 0 {
+                    let _ = fs::write(&target_a, b"mid-flight swapped content");
+                }
+            }),
+        )
+        .unwrap_err();
+        assert!(err_b2.contains("ConflictConfirmationRequired"));
+        assert_eq!(fs::read(&target_a).unwrap(), b"mid-flight swapped content");
+
+        // B3. Mid-execution symlink substitution on confirmed target.
+        let err_b3 = restore::execute_restore_with_hooks(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            None,
+            Some(&|idx: usize| {
+                if idx == 0 {
+                    let _ = fs::remove_file(&target_a);
+                    let _ = symlink(&outside, &target_a);
+                }
+            }),
+        )
+        .unwrap_err();
+        assert!(err_b3.contains("ConflictConfirmationRequired"));
+        assert_eq!(fs::read(&outside).unwrap(), b"OUTSIDE_KEEP");
+
+        // B4. Mid-execution directory substitution on confirmed target.
+        fs::remove_file(&target_a).unwrap();
+        fs::write(&target_a, b"confirmed regular before dir sub").unwrap();
+        let err_b4 = restore::execute_restore_with_hooks(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            None,
+            Some(&|idx: usize| {
+                if idx == 0 {
+                    let _ = fs::remove_file(&target_a);
+                    let _ = fs::create_dir_all(&target_a);
+                    let _ = fs::write(target_a.join("nested.txt"), b"keep");
+                }
+            }),
+        )
+        .unwrap_err();
+        assert!(err_b4.contains("ConflictConfirmationRequired"));
+        assert_eq!(fs::read(target_a.join("nested.txt")).unwrap(), b"keep");
+
+        // Fresh preview + execute with zero changes succeeds cleanly.
+        fs::remove_dir_all(&target_a).unwrap();
+        let p_final =
+            restore::preview_restore(&dest, &bk.meta.id, None, Some(out.to_str().unwrap()), None)
+                .unwrap();
+        assert_eq!(p_final.conflict_count, 1);
+        let ok = restore::execute_restore_with_preview(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            Some(&p_final.preview_token),
+        )
+        .unwrap();
+        assert_eq!(ok.restored_files, 2);
+        assert_eq!(fs::read(&target_a).unwrap(), b"backup a");
+        assert_eq!(fs::read(&target_b).unwrap(), b"backup b");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn enforces_anchored_repo_manifest_and_source_reads_while_preserving_intra_symlinks() {
+        let root = temp_workspace("anchored_reads");
+        let src = root.join("src");
+        let dest = root.join("dest");
+        let restore_out = root.join("restored");
+        let outside_secret = root.join("outside_secret.json");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(&outside_secret, b"{\"secret\":\"do-not-read\"}").unwrap();
+        fs::write(src.join("sub/target.txt"), b"intra target content").unwrap();
+        symlink("sub/target.txt", src.join("link_ok")).unwrap();
+        symlink(&outside_secret, src.join("link_escape")).unwrap();
+
+        let bk = engine::run_backup(
+            &[src.to_string_lossy().to_string()],
+            &dest,
+            engine::BackupMode::Full,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(bk.skipped_symlinks, 1);
+
+        // Intra-scope relative symlink must be preserved as metadata & restored as relative symlink.
+        let loaded = engine::load_manifest(&dest, &bk.meta.id, None).unwrap();
+        assert!(loaded.entries.iter().any(|e| {
+            e.kind == engine::EntryKind::Symlink
+                && e.rel_path.ends_with("link_ok")
+                && e.link_target == "sub/target.txt"
+        }));
+        restore::execute_restore(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(restore_out.to_str().unwrap()),
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_link(restore_out.join("src/link_ok")).unwrap(),
+            PathBuf::from("sub/target.txt")
+        );
+
+        // Traversal backup ID rejected cleanly.
+        assert!(engine::load_manifest(&dest, "../etc", None).is_err());
+
+        // Manifest symlink attack: replacing manifest.json with symlink must fail load & verify,
+        // and mark snapshot Corrupted in list_backups.
+        let snap_dir = engine::snapshots_dir(&dest).join(&bk.meta.id);
+        let man_json = snap_dir.join("manifest.json");
+        let orig_man = fs::read(&man_json).unwrap();
+        fs::remove_file(&man_json).unwrap();
+        symlink(&outside_secret, &man_json).unwrap();
+
+        assert!(engine::load_manifest(&dest, &bk.meta.id, None).is_err());
+        assert!(!engine::verify_backup(&dest, &bk.meta.id, None).valid);
+        let listed = engine::list_backups(&dest);
+        assert_eq!(listed[0].integrity_state, "Corrupted");
+
+        // Restore regular manifest.json, then replace backup.meta.json with symlink -> must also fail O_NOFOLLOW.
+        fs::remove_file(&man_json).unwrap();
+        fs::write(&man_json, &orig_man).unwrap();
+        let meta_json = snap_dir.join("backup.meta.json");
+        let orig_meta = fs::read(&meta_json).unwrap();
+        fs::remove_file(&meta_json).unwrap();
+        symlink(&outside_secret, &meta_json).unwrap();
+        assert!(engine::load_manifest(&dest, &bk.meta.id, None).is_err());
+
+        // Restore backup.meta.json; test locked repo_fd pinning against repository directory replacement.
+        fs::remove_file(&meta_json).unwrap();
+        fs::write(&meta_json, &orig_meta).unwrap();
+
+        let shared_lock = engine::RepoLockGuard::acquire_shared_if_exists(&dest)
+            .unwrap()
+            .unwrap();
+        let moved_repo = root.join("moved_repo");
+        fs::rename(engine::store_root(&dest), &moved_repo).unwrap();
+        let decoy_repo = root.join("decoy_repo");
+        fs::create_dir_all(&decoy_repo).unwrap();
+        symlink(&decoy_repo, engine::store_root(&dest)).unwrap();
+
+        // Reads using held repo_fd stay pinned to the original repository inode while path-based
+        // open rejects the swapped symlinked nova-backups directory!
+        assert!(engine::verify_backup_in_repo(shared_lock.repo_fd(), &bk.meta.id, None).valid);
+        assert!(engine::load_manifest_unlocked(&dest, &bk.meta.id, None).is_err());
+        assert!(engine::list_backups_unlocked(&dest).is_empty());
+        drop(shared_lock);
+
+        // Restore real repo, then test FIFO (special file), symlinked manifest.sha256,
+        // snapshot ID mismatch, and nested intra-scope relative + directory symlinks.
+        fs::remove_file(engine::store_root(&dest)).unwrap();
+        fs::rename(&moved_repo, engine::store_root(&dest)).unwrap();
+        assert!(engine::verify_backup_unlocked(&dest, &bk.meta.id, None).valid);
+        assert_eq!(engine::list_backups_unlocked(&dest).len(), 1);
+
+        // Symlinked manifest.sha256 must fail unlocked load & verify without following outside target.
+        let man_sha = snap_dir.join("manifest.sha256");
+        let orig_sha = fs::read(&man_sha).unwrap();
+        fs::remove_file(&man_sha).unwrap();
+        symlink(&outside_secret, &man_sha).unwrap();
+        assert!(engine::load_manifest_unlocked(&dest, &bk.meta.id, None).is_err());
+        assert!(!engine::verify_backup_unlocked(&dest, &bk.meta.id, None).valid);
+        assert_eq!(
+            engine::list_backups_unlocked(&dest)[0].integrity_state,
+            "Corrupted"
+        );
+        fs::remove_file(&man_sha).unwrap();
+        fs::write(&man_sha, &orig_sha).unwrap();
+
+        // FIFO (special file) replacing manifest.json must NOT hang and must fail closed as non-regular!
+        extern "C" {
+            fn mkfifo(pathname: *const std::ffi::c_char, mode: u32) -> std::ffi::c_int;
+        }
+        fs::remove_file(&man_json).unwrap();
+        let fifo_c = std::ffi::CString::new(man_json.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+        assert!(engine::load_manifest_unlocked(&dest, &bk.meta.id, None).is_err());
+        assert!(!engine::verify_backup_unlocked(&dest, &bk.meta.id, None).valid);
+        fs::remove_file(&man_json).unwrap();
+        fs::write(&man_json, &orig_man).unwrap();
+
+        // Snapshot ID spoofing (copying valid snapshot into another directory name) must be rejected.
+        let spoof_dir = engine::snapshots_dir(&dest).join("bk-spoofed-9999");
+        fs::create_dir_all(&spoof_dir).unwrap();
+        fs::write(spoof_dir.join("backup.meta.json"), &orig_meta).unwrap();
+        fs::write(spoof_dir.join("manifest.json"), &orig_man).unwrap();
+        fs::write(spoof_dir.join("manifest.sha256"), &orig_sha).unwrap();
+        assert!(engine::load_manifest_unlocked(&dest, "bk-spoofed-9999", None).is_err());
+        assert!(!engine::verify_backup_unlocked(&dest, "bk-spoofed-9999", None).valid);
+        let _ = fs::remove_dir_all(&spoof_dir);
+
+        // Nested intra-scope relative symlink (`../sub/target.txt`) and intra-scope directory symlink
+        // must preserve symlink metadata without duplicating or escaping.
+        fs::create_dir_all(src.join("nested")).unwrap();
+        symlink("../sub/target.txt", src.join("nested/rel_up")).unwrap();
+        symlink("sub", src.join("dir_link")).unwrap();
+        let bk2 = engine::run_backup(
+            &[src.to_string_lossy().to_string()],
+            &dest,
+            engine::BackupMode::Full,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(bk2.skipped_symlinks, 1);
+        let man2 = engine::load_manifest_unlocked(&dest, &bk2.meta.id, None).unwrap();
+        assert!(man2.entries.iter().any(|e| {
+            e.kind == engine::EntryKind::Symlink
+                && e.rel_path.ends_with("nested/rel_up")
+                && e.link_target == "../sub/target.txt"
+        }));
+        assert!(man2.entries.iter().any(|e| {
+            e.kind == engine::EntryKind::Symlink
+                && e.rel_path.ends_with("dir_link")
+                && e.link_target == "sub"
+        }));
+        // Directory symlink must NOT be traversed as a duplicated directory tree!
+        assert!(!man2
+            .entries
+            .iter()
+            .any(|e| e.rel_path.contains("dir_link/target.txt")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_thread_restore_race_creation_and_replacement_returns_conflict() {
+        let root = temp_workspace("restore_thread_race");
+        let src = root.join("src");
+        let dest = root.join("dest");
+        let out = root.join("out");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::create_dir_all(out.join("src")).unwrap();
+
+        let big_payload = vec![0x77u8; 512_000];
+        fs::write(src.join("first.bin"), &big_payload).unwrap();
+        fs::write(src.join("second.bin"), b"second payload").unwrap();
+
+        let bk = engine::run_backup(
+            &[src.to_string_lossy().to_string()],
+            &dest,
+            engine::BackupMode::Full,
+            None,
+            None,
+        )
+        .unwrap();
+
+        let p1 =
+            restore::preview_restore(&dest, &bk.meta.id, None, Some(out.to_str().unwrap()), None)
+                .unwrap();
+        assert_eq!(p1.conflict_count, 0);
+
+        // Spawn a real concurrent writer thread triggered right as restore begins file 0.
+        let target_second = out.join("src/second.bin");
+        let racer_handle = std::sync::Mutex::new(None);
+        let err = restore::execute_restore_with_preview_and_hooks(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            Some(&p1.preview_token),
+            Some(&|idx: usize| {
+                if idx == 0 {
+                    let t = target_second.clone();
+                    let h = std::thread::spawn(move || {
+                        let _ = fs::write(&t, b"concurrently created by another thread");
+                    });
+                    *racer_handle.lock().unwrap() = Some(h);
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }),
+        )
+        .unwrap_err();
+        if let Some(h) = racer_handle.into_inner().unwrap() {
+            h.join().unwrap();
+        }
+        assert!(err.contains("ConflictConfirmationRequired"));
+        assert_eq!(
+            fs::read(&target_second).unwrap(),
+            b"concurrently created by another thread"
+        );
+
+        // Directory entry substituted by symlink after preview must also fail with ConflictConfirmationRequired.
+        let dir_sub_out = root.join("dir_sub_out");
+        let outside_dir = root.join("outside_dir");
+        fs::create_dir_all(&dir_sub_out).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        let p_dir = restore::preview_restore(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(dir_sub_out.to_str().unwrap()),
+            None,
+        )
+        .unwrap();
+        symlink(&outside_dir, dir_sub_out.join("src")).unwrap();
+        let err_dir = restore::execute_restore_with_preview(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(dir_sub_out.to_str().unwrap()),
+            None,
+            true,
+            Some(&p_dir.preview_token),
+        )
+        .unwrap_err();
+        assert!(err_dir.contains("ConflictConfirmationRequired"));
+        assert!(!outside_dir.join("first.bin").exists());
+
+        // Authoritative restore boundary: execute_restore_with_preview(confirm_overwrite=true)
+        // MUST reject missing or invalid preview tokens even when called directly in Rust!
+        fs::write(out.join("src/second.bin"), b"existing second").unwrap();
+        let missing_tok_err = restore::execute_restore_with_preview(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            None,
+        )
+        .unwrap_err();
+        assert!(missing_tok_err.contains("ConflictConfirmationRequired"));
+
+        let invalid_tok_err = restore::execute_restore_with_preview(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            Some("not-a-valid-token"),
+        )
+        .unwrap_err();
+        assert!(invalid_tok_err.contains("ConflictConfirmationRequired"));
+
+        // ctime detection: in-place overwrite preserving exact length and mtime must still trigger ConflictConfirmationRequired!
+        let ctime_target = out.join("src/first.bin");
+        fs::write(&ctime_target, b"12345678").unwrap();
+        let saved_mtime = fs::metadata(&ctime_target).unwrap().modified().unwrap();
+        let p_ctime =
+            restore::preview_restore(&dest, &bk.meta.id, None, Some(out.to_str().unwrap()), None)
+                .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        {
+            use std::io::Write as _;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .truncate(false)
+                .open(&ctime_target)
+                .unwrap();
+            f.write_all(b"MUTATED!").unwrap();
+            f.sync_all().unwrap();
+            f.set_modified(saved_mtime).unwrap();
+        }
+        let ctime_err = restore::execute_restore_with_preview(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            Some(&p_ctime.preview_token),
+        )
+        .unwrap_err();
+        assert!(ctime_err.contains("ConflictConfirmationRequired"));
+        assert_eq!(fs::read(&ctime_target).unwrap(), b"MUTATED!");
+
+        // Fresh preview after ctime mismatch succeeds cleanly even though RENAME_EXCHANGE updates ctime.
+        let p_ctime2 =
+            restore::preview_restore(&dest, &bk.meta.id, None, Some(out.to_str().unwrap()), None)
+                .unwrap();
+        let ok_after = restore::execute_restore_with_preview(
+            &dest,
+            &bk.meta.id,
+            None,
+            Some(out.to_str().unwrap()),
+            None,
+            true,
+            Some(&p_ctime2.preview_token),
+        )
+        .unwrap();
+        assert_eq!(ok_after.state, "Completed");
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -283,6 +283,25 @@ private slots:
         QCOMPARE(onBatSnap.acConnected, false);
         QCOMPARE(onBatSnap.summaryText, QStringLiteral("Battery 55%"));
     }
+
+    void test9_spiceVdagentActivationGating() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString fakeAgent = tempDir.filePath(QStringLiteral("spice-vdagent"));
+        {
+            QFile f(fakeAgent);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+            f.write("#!/bin/sh\nexit 0\n");
+            QVERIFY(f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        }
+
+        QVERIFY(!ShellController::shouldStartSpiceAgent(QString(), true, fakeAgent));
+        QVERIFY(!ShellController::shouldStartSpiceAgent(QStringLiteral(":0"), false, fakeAgent));
+        QVERIFY(!ShellController::shouldStartSpiceAgent(QStringLiteral(":0"), true, QString()));
+        QVERIFY(!ShellController::shouldStartSpiceAgent(
+            QStringLiteral(":0"), true, tempDir.filePath(QStringLiteral("missing-agent"))));
+        QVERIFY(ShellController::shouldStartSpiceAgent(QStringLiteral(":0"), true, fakeAgent));
+    }
 };
 
 QTEST_MAIN(TestShellUx)

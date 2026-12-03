@@ -113,7 +113,7 @@ QString UpdaterDbusAdaptor::VerifyRpmPackage(const QString& rpmPath, const QDBus
     }
     QString errName;
     QString errMsg;
-    const QString result = m_service->verifyRpmPackage(rpmPath, errName, errMsg);
+    const QString result = m_service->verifyRpmPackage(rpmPath, errName, errMsg, message.service());
     if (!errName.isEmpty()) {
         m_service->serviceBus().send(message.createErrorReply(errName, errMsg));
         return {};
@@ -330,17 +330,34 @@ QString UpdaterService::refreshMetadata(QString& errorNameOut,
                                         QString& errorMsgOut,
                                         const QString& callerBusName) {
     m_polkit.refreshStatus();
-    const auto auth = m_polkit.checkAction(kPolkitRefreshAction, false, callerBusName);
-    if (auth == nova::appkit::PolkitHelper::AuthResult::Denied) {
-        recordAuditEvent(QStringLiteral("Polkit denied refresh-metadata"));
-        errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
-        errorMsgOut = QStringLiteral("Polkit authorization denied for '%1'.").arg(kPolkitRefreshAction);
-        return {};
-    }
-    if (auth == nova::appkit::PolkitHelper::AuthResult::ServiceUnavailable) {
-        recordAuditEvent(QStringLiteral("Polkit unavailable during refresh-metadata"));
-        errorNameOut = QStringLiteral("org.novaos.Updater1.Error.PolkitUnavailable");
-        errorMsgOut = QStringLiteral("Polkit authority unavailable: %1").arg(m_polkit.statusSummary());
+    const auto auth =
+        m_polkit.checkCallerAction(kPolkitRefreshAction, m_serviceBus, callerBusName, true);
+    if (auth != nova::appkit::PolkitHelper::AuthResult::Authorized) {
+        switch (auth) {
+        case nova::appkit::PolkitHelper::AuthResult::ServiceUnavailable:
+            recordAuditEvent(QStringLiteral("Polkit unavailable during refresh-metadata"));
+            errorNameOut = QStringLiteral("org.novaos.Updater1.Error.PolkitUnavailable");
+            errorMsgOut = QStringLiteral("Polkit authority unavailable: %1").arg(m_polkit.statusSummary());
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::CallerIdentityInvalid:
+            recordAuditEvent(QStringLiteral("Invalid caller identity during refresh-metadata"));
+            errorNameOut = QStringLiteral("org.novaos.Updater1.Error.InvalidCaller");
+            errorMsgOut = m_polkit.lastAuthError().isEmpty()
+                              ? QStringLiteral("Caller D-Bus identity could not be verified.")
+                              : m_polkit.lastAuthError();
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::NeedsAuthOrAuthorized:
+            recordAuditEvent(QStringLiteral("Polkit authentication required during refresh-metadata"));
+            errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
+            errorMsgOut = QStringLiteral("Polkit authentication did not complete for '%1'.").arg(kPolkitRefreshAction);
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::Denied:
+        default:
+            recordAuditEvent(QStringLiteral("Polkit denied refresh-metadata"));
+            errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
+            errorMsgOut = QStringLiteral("Polkit authorization denied for '%1'.").arg(kPolkitRefreshAction);
+            break;
+        }
         return {};
     }
 
@@ -372,16 +389,33 @@ QString UpdaterService::planSnapshotAction(const QString& action,
     m_polkit.refreshStatus();
     const QString requiredPerm =
         (act == QLatin1String("plan-rollback")) ? kPolkitRollbackAction : kPolkitSnapshotAction;
-    const auto auth = m_polkit.checkAction(requiredPerm, false, callerBusName);
-    if (auth == nova::appkit::PolkitHelper::AuthResult::Denied) {
-        recordAuditEvent(QStringLiteral("Polkit denied action: %1").arg(act));
-        errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
-        errorMsgOut = QStringLiteral("Polkit authorization denied for '%1'.").arg(requiredPerm);
-        return {};
-    }
-    if (auth == nova::appkit::PolkitHelper::AuthResult::ServiceUnavailable) {
-        errorNameOut = QStringLiteral("org.novaos.Updater1.Error.PolkitUnavailable");
-        errorMsgOut = QStringLiteral("Polkit authority unavailable: %1").arg(m_polkit.statusSummary());
+    const auto auth =
+        m_polkit.checkCallerAction(requiredPerm, m_serviceBus, callerBusName, true);
+    if (auth != nova::appkit::PolkitHelper::AuthResult::Authorized) {
+        switch (auth) {
+        case nova::appkit::PolkitHelper::AuthResult::ServiceUnavailable:
+            errorNameOut = QStringLiteral("org.novaos.Updater1.Error.PolkitUnavailable");
+            errorMsgOut = QStringLiteral("Polkit authority unavailable: %1").arg(m_polkit.statusSummary());
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::CallerIdentityInvalid:
+            recordAuditEvent(QStringLiteral("Invalid caller identity during action: %1").arg(act));
+            errorNameOut = QStringLiteral("org.novaos.Updater1.Error.InvalidCaller");
+            errorMsgOut = m_polkit.lastAuthError().isEmpty()
+                              ? QStringLiteral("Caller D-Bus identity could not be verified.")
+                              : m_polkit.lastAuthError();
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::NeedsAuthOrAuthorized:
+            recordAuditEvent(QStringLiteral("Polkit authentication required for action: %1").arg(act));
+            errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
+            errorMsgOut = QStringLiteral("Polkit authentication did not complete for '%1'.").arg(requiredPerm);
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::Denied:
+        default:
+            recordAuditEvent(QStringLiteral("Polkit denied action: %1").arg(act));
+            errorNameOut = QStringLiteral("org.freedesktop.PolicyKit1.Error.Failed");
+            errorMsgOut = QStringLiteral("Polkit authorization denied for '%1'.").arg(requiredPerm);
+            break;
+        }
         return {};
     }
 
@@ -439,9 +473,15 @@ QString UpdaterService::planSnapshotAction(const QString& action,
 
 QString UpdaterService::verifyRpmPackage(const QString& rpmPath,
                                          QString& errorNameOut,
-                                         QString& errorMsgOut) {
+                                         QString& errorMsgOut,
+                                         const QString& callerBusName) {
+    if (!m_polkit.verifyCallerIdentity(m_serviceBus, callerBusName, nullptr, nullptr, nullptr, &errorMsgOut)) {
+        errorNameOut = QStringLiteral("org.novaos.Updater1.Error.InvalidCaller");
+        return {};
+    }
+
     const QString cleaned = rpmPath.trimmed();
-    if (!isValidRpmPath(cleaned)) {
+    if (!isValidRpmPath(cleaned) || QFileInfo(cleaned).fileName().startsWith(QLatin1Char('-'))) {
         errorNameOut = QStringLiteral("org.novaos.Updater1.Error.InvalidArgument");
         errorMsgOut = QStringLiteral("Invalid or missing local .rpm file path.");
         return {};

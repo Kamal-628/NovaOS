@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use crate::states::CheckState;
 
@@ -178,9 +177,11 @@ fn find_secureboot_efivar(efivars_dir: &Path) -> Option<bool> {
 
 pub fn collect_storage_and_boot_telemetry() -> StorageBootTelemetry {
     // 1. LUKS / dm-crypt inspection via lsblk (never queries keys or LUKS headers)
-    let lsblk_out = Command::new("lsblk")
-        .args(["-rn", "-o", "NAME,TYPE,FSTYPE,MOUNTPOINT"])
-        .output();
+    let lsblk_out = crate::safe_cmd::trusted_command("lsblk").and_then(|mut c| {
+        c.args(["-rn", "-o", "NAME,TYPE,FSTYPE,MOUNTPOINT"])
+            .output()
+            .map_err(|e| e.to_string())
+    });
 
     let (encryption_state, encryption_summary, encryption_source, devices) = match lsblk_out {
         Ok(out) if out.status.success() => {
@@ -248,7 +249,9 @@ pub fn collect_storage_and_boot_telemetry() -> StorageBootTelemetry {
                 "/sys/firmware/efi/efivars/SecureBoot-*".to_string(),
             )
         }
-    } else if let Ok(mok) = Command::new("mokutil").arg("--sb-state").output() {
+    } else if let Ok(mok) = crate::safe_cmd::trusted_command("mokutil")
+        .and_then(|mut c| c.arg("--sb-state").output().map_err(|e| e.to_string()))
+    {
         let combined = format!(
             "{} {}",
             String::from_utf8_lossy(&mok.stdout),

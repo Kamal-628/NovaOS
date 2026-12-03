@@ -15,6 +15,7 @@
 #include "nova/dock/DockModel.h"
 #include "nova/launchpad/LauncherModel.h"
 
+class QProcess;
 class QWindow;
 
 namespace nova::shell {
@@ -56,6 +57,7 @@ class ShellController : public QObject {
 
 public:
     explicit ShellController(QObject* parent = nullptr);
+    ~ShellController() override;
 
     nova::compositor::NovaWaylandServer* waylandServer() noexcept;
     nova::dock::DockModel* dockModel() noexcept;
@@ -104,6 +106,9 @@ public:
     QString lastRequestedSettingsPage() const noexcept;
 
     Q_INVOKABLE bool initializeCompositor(QWindow* hostWindow);
+    static bool shouldStartSpiceAgent(const QString& displayEnv,
+                                      bool virtioPortPresent,
+                                      const QString& spiceAgentPath);
     Q_INVOKABLE void activateApplication(const QString& appId);
     Q_INVOKABLE void openSettingsPage(const QString& pageKey = QString());
     Q_INVOKABLE void toggleLaunchpad();
@@ -150,6 +155,7 @@ private slots:
 
 private:
     void registerDBusService();
+    void ensureSpiceAgentRunning();
     void updateMenuForApp(const QString& appId, const QString& fallbackTitle = QString());
     void setStatusBanner(const QString& text);
     void openInfoSheet(const QString& kind, const QString& sessionAction = QString());
@@ -183,6 +189,7 @@ private:
     QString m_statusBanner{QStringLiteral("Nova Wayland compositor initializing...")};
     QTimer m_clockTimer;
     QTimer m_indicatorTimer;
+    QProcess* m_spiceAgentProcess = nullptr;
 };
 
 }  // namespace nova::shell

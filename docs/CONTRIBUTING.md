@@ -1,6 +1,6 @@
 # Contributing to Nova OS
 
-Thank you for helping build Nova OS. Currently, Nova OS is in **Phase 1 (Architecture and Design System)**—establishing clean technical blueprints before writing application, shell, and distribution code.
+Thank you for helping build Nova OS. Currently, Nova OS is in **experimental stabilization (Phase 2–8 foundations)**—see [FEATURE_MATRIX.md](FEATURE_MATRIX.md) and [ROADMAP.md](ROADMAP.md) for exact component status.
 
 ---
 

@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -149,6 +150,9 @@ private slots:
     void testWebUiOpenerLoopbackBoundary();
     void testInstallProfilesAndInvalidRejection();
     void testSyntheticStorageFixtures();
+    void testLiveDracutConfigAndInitramfsVerifier();
+    void testLiveUserSddmAndSessionIntegration();
+    void testSpiceClipboardAndQemuIntegration();
 };
 
 void TestInstaller::testDocumentationAndAssetsPresent() {
@@ -229,6 +233,30 @@ void TestInstaller::testKickstartValidationAndSafetyRules() {
     unsafeProc.start(validator, {unsafeKs});
     QVERIFY(unsafeProc.waitForFinished(15000));
     QVERIFY(unsafeProc.exitCode() != 0);
+
+    // Live Kickstart missing shutdown/reboot must fail (prevents Anaconda ProgressSpoke hang).
+    const QString hangLiveKs = tempDir.filePath(QStringLiteral("bad-live-no-shutdown.ks"));
+    {
+        QFile f(hangLiveKs);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("lang en_US.UTF-8\n%packages\nkernel\ndracut-live\n%end\n");
+    }
+    QProcess hangProc;
+    hangProc.start(validator, {hangLiveKs});
+    QVERIFY(hangProc.waitForFinished(15000));
+    QVERIFY(hangProc.exitCode() != 0);
+
+    // Live Kickstart missing dracut-live must fail.
+    const QString noDracutLiveKs = tempDir.filePath(QStringLiteral("bad-live-no-dracut.ks"));
+    {
+        QFile f(noDracutLiveKs);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("lang en_US.UTF-8\nshutdown\n%packages\nkernel\n%end\n");
+    }
+    QProcess noDracutProc;
+    noDracutProc.start(validator, {noDracutLiveKs});
+    QVERIFY(noDracutProc.waitForFinished(15000));
+    QVERIFY(noDracutProc.exitCode() != 0);
 }
 
 void TestInstaller::testDependencyAuditHonesty() {
@@ -383,6 +411,271 @@ void TestInstaller::testSyntheticStorageFixtures() {
     const PlanValidationResult hostRes = validateSyntheticStorageCase(hostPathCase, registry);
     QVERIFY(!hostRes.valid);
     QCOMPARE(hostRes.reason, QStringLiteral("host_block_device_forbidden"));
+}
+
+void TestInstaller::testLiveDracutConfigAndInitramfsVerifier() {
+    const QString dracutConf = readTextFile(sourcePath(QStringLiteral("iso/dracut/90-nova-live.conf")));
+    QVERIFY(dracutConf.contains(QStringLiteral("hostonly=\"no\"")));
+    for (const QString& reqMod : {QStringLiteral("dmsquash-live"), QStringLiteral("livenet"),
+                                  QStringLiteral("pollcdrom"), QStringLiteral("qemu"),
+                                  QStringLiteral("qemu-net"), QStringLiteral("crypt"),
+                                  QStringLiteral("btrfs"), QStringLiteral("systemd-initrd")}) {
+        QVERIFY2(dracutConf.contains(reqMod), qPrintable(reqMod));
+    }
+    for (const QString& reqDrv : {QStringLiteral("squashfs"), QStringLiteral("isofs"),
+                                  QStringLiteral("loop"), QStringLiteral("overlay")}) {
+        QVERIFY2(dracutConf.contains(reqDrv), qPrintable(reqDrv));
+    }
+
+    const QString buildScript = readTextFile(sourcePath(QStringLiteral("iso/scripts/build-live-iso.sh")));
+    for (const QString& line : buildScript.split('\n')) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.startsWith(QLatin1Char('#'))) {
+            continue;
+        }
+        QVERIFY2(!trimmed.contains(QStringLiteral("--dracut-conf")),
+                 "build-live-iso.sh must not pass --dracut-conf to livemedia-creator (replaces DRACUT_DEFAULT)");
+        QVERIFY2(!trimmed.contains(QStringLiteral("--dracut-arg")),
+                 "build-live-iso.sh must not override DRACUT_DEFAULT with --dracut-arg");
+    }
+    QVERIFY(buildScript.contains(QStringLiteral("verify-live-iso.sh")));
+
+    const QString liveKs = readTextFile(sourcePath(QStringLiteral("installer/kickstart/nova-live.ks")));
+    QVERIFY(liveKs.contains(QStringLiteral("/etc/dracut.conf.d/90-nova-live.conf")));
+    QVERIFY(liveKs.contains(QStringLiteral("dmsquash-live")));
+
+    const QString grubCfg = readTextFile(sourcePath(QStringLiteral("iso/grub/nova-grub.cfg")));
+    QVERIFY(grubCfg.contains(QStringLiteral("root=live:CDLABEL=NOVAOS_LIVE")));
+    QVERIFY(grubCfg.contains(QStringLiteral("rd.live.image")));
+
+    const QString verifier = sourcePath(QStringLiteral("iso/scripts/verify-live-iso.sh"));
+    QVERIFY(QFileInfo(verifier).isExecutable());
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    auto buildSyntheticInitramfs = [&](const QString& subDir, bool complete, const QString& outPath) {
+        const QString root = tempDir.filePath(subDir);
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/usr/lib/dracut")));
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/var/lib/dracut/hooks/cmdline")));
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/usr/sbin")));
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/usr/lib/systemd/system-generators")));
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/usr/lib/modules/7.2.11-300.fc45.x86_64/kernel/fs/squashfs")));
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/usr/lib/modules/7.2.11-300.fc45.x86_64/kernel/fs/isofs")));
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/usr/lib/modules/7.2.11-300.fc45.x86_64/kernel/fs/overlayfs")));
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/usr/lib/modules/7.2.11-300.fc45.x86_64/kernel/drivers/block")));
+
+        auto writeEmpty = [&](const QString& rel, const QByteArray& body = {}) {
+            QFile f(root + QLatin1Char('/') + rel);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            if (!body.isEmpty()) {
+                f.write(body);
+            }
+        };
+
+        if (complete) {
+            writeEmpty(QStringLiteral("usr/lib/dracut/modules.txt"),
+                       "dmsquash-live\nlivenet\npollcdrom\nqemu\nqemu-net\ncrypt\nbtrfs\nsystemd-initrd\ndm\noverlayfs\n");
+            writeEmpty(QStringLiteral("var/lib/dracut/hooks/cmdline/30-parse-dmsquash-live.sh"), "#!/bin/sh\n");
+            writeEmpty(QStringLiteral("usr/sbin/dmsquash-live-root"), "#!/bin/sh\n");
+            writeEmpty(QStringLiteral("usr/lib/systemd/system-generators/dracut-dmsquash-generator"), "#!/bin/sh\n");
+            writeEmpty(QStringLiteral("usr/lib/modules/7.2.11-300.fc45.x86_64/kernel/fs/squashfs/squashfs.ko.xz"));
+            writeEmpty(QStringLiteral("usr/lib/modules/7.2.11-300.fc45.x86_64/kernel/fs/isofs/isofs.ko.xz"));
+            writeEmpty(QStringLiteral("usr/lib/modules/7.2.11-300.fc45.x86_64/kernel/fs/overlayfs/overlay.ko.xz"));
+            writeEmpty(QStringLiteral("usr/lib/modules/7.2.11-300.fc45.x86_64/kernel/drivers/block/loop.ko.xz"));
+            writeEmpty(QStringLiteral("usr/lib/modules/7.2.11-300.fc45.x86_64/modules.builtin"),
+                       "kernel/drivers/block/virtio_blk.ko\nkernel/drivers/scsi/sr_mod.ko\nkernel/drivers/cdrom/cdrom.ko\nkernel/drivers/md/dm-snapshot.ko\n");
+        } else {
+            writeEmpty(QStringLiteral("usr/lib/dracut/modules.txt"), "crypt\nbtrfs\nsystemd-initrd\ndm\n");
+            writeEmpty(QStringLiteral("var/lib/dracut/hooks/cmdline/00-parse-root.sh"), "#!/bin/sh\n");
+        }
+
+        QProcess pack;
+        pack.setWorkingDirectory(root);
+        pack.start(QStringLiteral("sh"),
+                   {QStringLiteral("-c"),
+                    QStringLiteral("find . | cpio -o -H newc --quiet > \"$1\""),
+                    QStringLiteral("sh"),
+                    outPath});
+        QVERIFY2(pack.waitForFinished(15000), "cpio initramfs archive creation timed out");
+        QCOMPARE(pack.exitCode(), 0);
+    };
+
+    const QString badInitrd = tempDir.filePath(QStringLiteral("bad-initrd.img"));
+    const QString goodInitrd = tempDir.filePath(QStringLiteral("good-initrd.img"));
+    buildSyntheticInitramfs(QStringLiteral("bad_tree"), false, badInitrd);
+    buildSyntheticInitramfs(QStringLiteral("good_tree"), true, goodInitrd);
+
+    QProcess failProc;
+    failProc.start(verifier, {QStringLiteral("--initramfs"), badInitrd});
+    QVERIFY(failProc.waitForFinished(15000));
+    QVERIFY(failProc.exitCode() != 0);
+    const QByteArray failErr = failProc.readAllStandardError();
+    QVERIFY(failErr.contains("dmsquash-live"));
+    QVERIFY(failErr.contains("squashfs"));
+
+    QProcess passProc;
+    passProc.start(verifier, {QStringLiteral("--initramfs"), goodInitrd});
+    QVERIFY(passProc.waitForFinished(15000));
+    const QByteArray passOut = passProc.readAllStandardOutput() + passProc.readAllStandardError();
+    QVERIFY2(passProc.exitCode() == 0, passOut.constData());
+    QVERIFY(passOut.contains("PASS:"));
+}
+
+void TestInstaller::testLiveUserSddmAndSessionIntegration() {
+    // 1. Installed-system SDDM config MUST NOT enable automatic login.
+    const QString sddmConf = readTextFile(sourcePath(QStringLiteral("integration/sddm/90-nova-wayland.conf")));
+    QVERIFY(sddmConf.contains(QStringLiteral("DisplayServer=wayland")));
+    QVERIFY(sddmConf.contains(QStringLiteral("SessionDir=/usr/share/wayland-sessions")));
+    QVERIFY(!sddmConf.contains(QStringLiteral("[Autologin]")));
+    QVERIFY(!sddmConf.contains(QRegularExpression(QStringLiteral("^\\s*User\\s*="),
+                                                 QRegularExpression::MultilineOption)));
+
+    // 2. Installed-system Kickstarts must not configure liveuser or SDDM autologin.
+    for (const QString& installKsRel : {QStringLiteral("installer/kickstart/nova-install.ks"),
+                                        QStringLiteral("installer/kickstart/nova-install-luks2.ks")}) {
+        const QString ks = readTextFile(sourcePath(installKsRel));
+        QVERIFY2(!ks.contains(QStringLiteral("liveuser")), qPrintable(installKsRel));
+        QVERIFY2(!ks.contains(QStringLiteral("livesys-session-extra")), qPrintable(installKsRel));
+        QVERIFY2(!ks.contains(QStringLiteral("99-nova-live-autologin.conf")), qPrintable(installKsRel));
+    }
+
+    // 3. Live Kickstart must configure Live-only autologin dynamically via livesys-session-extra
+    // (executed by livesys.service strictly Before=display-manager.service on rd.live.image boots).
+    const QString liveKs = readTextFile(sourcePath(QStringLiteral("installer/kickstart/nova-live.ks")));
+    QVERIFY(liveKs.contains(QStringLiteral("livesys,livesys-late")));
+    QVERIFY(liveKs.contains(QStringLiteral("livesys-scripts")));
+    QVERIFY(liveKs.contains(QStringLiteral("sddm-wayland-generic")));
+    QVERIFY(liveKs.contains(QStringLiteral("kwin-wayland")));
+    QVERIFY(liveKs.contains(QStringLiteral("nova-shell")));
+    QVERIFY(liveKs.contains(QStringLiteral("/var/lib/livesys/livesys-session-extra")));
+    QVERIFY(liveKs.contains(QStringLiteral("rd\\.live\\.image")));
+    QVERIFY(liveKs.contains(QStringLiteral("id liveuser")));
+    QVERIFY(liveKs.contains(QStringLiteral("99-nova-live-autologin.conf")));
+    QVERIFY(liveKs.contains(QStringLiteral("User=liveuser")));
+    QVERIFY(liveKs.contains(QStringLiteral("Session=nova-wayland.desktop")));
+    QVERIFY(liveKs.contains(QStringLiteral("Relogin=false")));
+    QVERIFY(!liveKs.contains(QStringLiteral("NOPASSWD")));
+
+    // Static double-check: 99-nova-live-autologin.conf is written inside the livesys-session-extra heredoc,
+    // not executed unconditionally in %post.
+    const int extraMarker = liveKs.indexOf(QStringLiteral("/var/lib/livesys/livesys-session-extra"));
+    const int autologinDropin = liveKs.indexOf(QStringLiteral("99-nova-live-autologin.conf"));
+    QVERIFY(extraMarker > 0 && autologinDropin > extraMarker);
+
+    // 4. Wayland session desktop & wrapper wiring + execution against controlled binaries.
+    const QString desktop = readTextFile(sourcePath(QStringLiteral("integration/session/nova-wayland.desktop")));
+    QVERIFY(desktop.contains(QStringLiteral("Exec=/usr/bin/nova-wayland-session")));
+    QVERIFY(desktop.contains(QStringLiteral("TryExec=/usr/bin/nova-shell")));
+
+    const QString launcher = sourcePath(QStringLiteral("integration/session/nova-wayland-session"));
+    QVERIFY(QFileInfo(launcher).isExecutable());
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString binDir = tempDir.filePath(QStringLiteral("bin"));
+    QVERIFY(QDir().mkpath(binDir));
+
+    const QString fakeShell = binDir + QStringLiteral("/nova-shell");
+    {
+        QFile f(fakeShell);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("#!/bin/sh\nexit 0\n");
+        QVERIFY(f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+                                 QFileDevice::ReadGroup | QFileDevice::ExeGroup));
+    }
+    const QString fakeKwin = binDir + QStringLiteral("/kwin_wayland");
+    {
+        QFile f(fakeKwin);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("#!/bin/sh\nprintf 'KWIN:%s:%s:%s\\n' \"$1\" \"$XDG_SESSION_TYPE\" \"$XDG_CURRENT_DESKTOP\"\n");
+        QVERIFY(f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+                                 QFileDevice::ReadGroup | QFileDevice::ExeGroup));
+    }
+
+    QProcess sessProc;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove(QStringLiteral("XDG_CURRENT_DESKTOP"));
+    env.insert(QStringLiteral("PATH"), binDir + QStringLiteral(":/usr/bin:/bin"));
+    env.insert(QStringLiteral("NOVA_SHELL_BIN"), fakeShell);
+    env.insert(QStringLiteral("DBUS_SESSION_BUS_ADDRESS"), QStringLiteral("unix:path=/tmp/nova-test-dbus"));
+    sessProc.setProcessEnvironment(env);
+    sessProc.start(launcher);
+    QVERIFY2(sessProc.waitForFinished(5000), "nova-wayland-session timed out");
+    const QByteArray sessOut = sessProc.readAllStandardOutput() + sessProc.readAllStandardError();
+    QVERIFY2(sessProc.exitCode() == 0, sessOut.constData());
+    QCOMPARE(QString::fromUtf8(sessOut).trimmed(),
+             QStringLiteral("KWIN:--exit-with-session=%1:wayland:Nova").arg(fakeShell));
+
+    // 5. build-live-iso.sh preserves GRUB media-check while setting Start entry default=0.
+    const QString buildScript = readTextFile(sourcePath(QStringLiteral("iso/scripts/build-live-iso.sh")));
+    QVERIFY(buildScript.contains(QStringLiteral("--lorax-templates")));
+    QVERIFY(buildScript.contains(QStringLiteral("set default=\"0\"")));
+    QVERIFY(buildScript.contains(QStringLiteral("--expect-default-entry 0")));
+}
+
+void TestInstaller::testSpiceClipboardAndQemuIntegration() {
+    // 1. Live Kickstart must include spice-vdagent and Xwayland for SPICE/X11/Wayland clipboard sync.
+    const QString liveKs = readTextFile(sourcePath(QStringLiteral("installer/kickstart/nova-live.ks")));
+    QVERIFY(liveKs.contains(QRegularExpression(QStringLiteral("^\\s*spice-vdagent\\b"),
+                                             QRegularExpression::MultilineOption)));
+    QVERIFY(liveKs.contains(QRegularExpression(QStringLiteral("^\\s*xorg-x11-server-Xwayland\\b"),
+                                             QRegularExpression::MultilineOption)));
+
+    // 2. Wayland session wrapper must enable KWin --xwayland support and compositor retained selection.
+    const QString sessionLauncher = readTextFile(sourcePath(QStringLiteral("integration/session/nova-wayland-session")));
+    QVERIFY(sessionLauncher.contains(QStringLiteral("--xwayland")));
+
+    const QString waylandServer = readTextFile(sourcePath(QStringLiteral("desktop/nova-kwin-bridge/src/NovaWaylandServer.cpp")));
+    QVERIFY(waylandServer.contains(QStringLiteral("setRetainedSelectionEnabled(true)")));
+
+    // 3. QEMU test runner configures virtio-serial com.redhat.spice.0 + vdagent in gtk and spice modes.
+    const QString qemuRunner = sourcePath(QStringLiteral("iso/scripts/test-iso-qemu.sh"));
+    QVERIFY(QFileInfo(qemuRunner).isExecutable());
+
+    QProcess gtkProc;
+    gtkProc.start(qemuRunner, {QStringLiteral("--dry-run"), QStringLiteral("--print-cmd"),
+                               QStringLiteral("--display"), QStringLiteral("gtk")});
+    QVERIFY(gtkProc.waitForFinished(10000));
+    QCOMPARE(gtkProc.exitCode(), 0);
+    const QByteArray gtkOut = gtkProc.readAllStandardOutput();
+    QVERIFY(gtkOut.contains("qemu-vdagent"));
+    QVERIFY(gtkOut.contains("clipboard=on"));
+    QVERIFY(gtkOut.contains("virtio-serial-pci"));
+    QVERIFY(gtkOut.contains("com.redhat.spice.0"));
+
+    QProcess spiceProc;
+    spiceProc.start(qemuRunner, {QStringLiteral("--dry-run"), QStringLiteral("--print-cmd"),
+                                 QStringLiteral("--display"), QStringLiteral("spice"),
+                                 QStringLiteral("--spice-port"), QStringLiteral("5900")});
+    QVERIFY(spiceProc.waitForFinished(10000));
+    QCOMPARE(spiceProc.exitCode(), 0);
+    const QByteArray spiceOut = spiceProc.readAllStandardOutput();
+    QVERIFY(spiceOut.contains("spicevmc"));
+    QVERIFY(spiceOut.contains("port=5900"));
+    QVERIFY(spiceOut.contains("com.redhat.spice.0"));
+    QVERIFY(spiceOut.contains("remote-viewer spice://127.0.0.1:5900"));
+
+    QProcess noneProc;
+    noneProc.start(qemuRunner, {QStringLiteral("--dry-run"), QStringLiteral("--print-cmd"),
+                                QStringLiteral("--display"), QStringLiteral("none")});
+    QVERIFY(noneProc.waitForFinished(10000));
+    QCOMPARE(noneProc.exitCode(), 0);
+    const QByteArray noneOut = noneProc.readAllStandardOutput();
+    QVERIFY(noneOut.contains("Clipboard   : disabled"));
+
+    // 4. Verify composed ISO v2 contents and initramfs if present on disk.
+    const QString isoV2 = sourcePath(QStringLiteral("build/iso-v2/NovaOS-Live-x86_64.iso"));
+    if (QFileInfo::exists(isoV2)) {
+        const QString verifier = sourcePath(QStringLiteral("iso/scripts/verify-live-iso.sh"));
+        QProcess isoProc;
+        isoProc.start(verifier, {QStringLiteral("--iso"), isoV2,
+                                 QStringLiteral("--expect-default-entry"), QStringLiteral("0")});
+        QVERIFY2(isoProc.waitForFinished(30000), "verify-live-iso.sh timed out on iso-v2");
+        const QByteArray isoOut = isoProc.readAllStandardOutput() + isoProc.readAllStandardError();
+        QVERIFY2(isoProc.exitCode() == 0, isoOut.constData());
+        QVERIFY(isoOut.contains("PASS:"));
+    }
 }
 
 QTEST_MAIN(TestInstaller)

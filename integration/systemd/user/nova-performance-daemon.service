@@ -1,0 +1,15 @@
+[Unit]
+Description=Nova OS Performance Telemetry and Profile Service
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.novaos.Performance1
+ExecStart=/usr/bin/nova-performance-daemon
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=nova-session.target

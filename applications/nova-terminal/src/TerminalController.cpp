@@ -2,12 +2,47 @@
 
 #include <QClipboard>
 #include <QGuiApplication>
+#include <QMimeData>
 
 #include <algorithm>
 
 namespace nova::terminal {
 
-TerminalController::TerminalController(QObject* parent) : QAbstractListModel(parent) {}
+namespace {
+QString readClipboardText(const QClipboard* cb, bool allowSelectionFallback) {
+    if (cb == nullptr) {
+        return {};
+    }
+    QString text = cb->text(QClipboard::Clipboard);
+    if (text.isEmpty()) {
+        if (const QMimeData* mime = cb->mimeData(QClipboard::Clipboard);
+            mime != nullptr && mime->hasText()) {
+            text = mime->text();
+        }
+    }
+    if (text.isEmpty() && allowSelectionFallback && cb->supportsSelection()) {
+        text = cb->text(QClipboard::Selection);
+        if (text.isEmpty()) {
+            if (const QMimeData* mime = cb->mimeData(QClipboard::Selection);
+                mime != nullptr && mime->hasText()) {
+                text = mime->text();
+            }
+        }
+    }
+    return text;
+}
+}  // namespace
+
+TerminalController::TerminalController(QObject* parent) : QAbstractListModel(parent) {
+    if (QClipboard* cb = QGuiApplication::clipboard(); cb != nullptr) {
+        connect(cb, &QClipboard::changed, this, [this](QClipboard::Mode mode) {
+            if (mode == QClipboard::Clipboard || mode == QClipboard::Selection) {
+                emit clipboardChanged();
+            }
+        });
+        connect(cb, &QClipboard::dataChanged, this, &TerminalController::clipboardChanged);
+    }
+}
 
 TerminalController::~TerminalController() {
     closeAllTabs();
@@ -259,21 +294,40 @@ void TerminalController::sendCommandLine(const QString& line) {
     s->sendText(line + QLatin1Char('\n'));
 }
 
-void TerminalController::copyToClipboard(const QString& selectedText) {
-    if (QClipboard* cb = QGuiApplication::clipboard(); cb != nullptr && !selectedText.isEmpty()) {
-        cb->setText(selectedText);
+bool TerminalController::canPaste() const {
+    const PtySession* s = currentSession();
+    if (s == nullptr || !s->isRunning()) {
+        return false;
     }
+    return !readClipboardText(QGuiApplication::clipboard(), false).isEmpty();
 }
 
-void TerminalController::pasteFromClipboard() {
-    PtySession* s = currentSession();
-    if (s == nullptr) return;
-    if (const QClipboard* cb = QGuiApplication::clipboard(); cb != nullptr) {
-        const QString clip = cb->text();
-        if (!clip.isEmpty()) {
-            s->sendText(clip);
-        }
+bool TerminalController::copyToClipboard(const QString& selectedText) {
+    if (selectedText.isEmpty()) {
+        return false;
     }
+    if (QClipboard* cb = QGuiApplication::clipboard(); cb != nullptr) {
+        cb->setText(selectedText, QClipboard::Clipboard);
+        emit clipboardChanged();
+        return true;
+    }
+    return false;
+}
+
+bool TerminalController::pasteFromClipboard(bool allowSelectionFallback) {
+    PtySession* s = currentSession();
+    if (s == nullptr || !s->isRunning()) {
+        return false;
+    }
+    const QClipboard* cb = QGuiApplication::clipboard();
+    if (cb == nullptr) {
+        return false;
+    }
+    const QString clip = readClipboardText(cb, allowSelectionFallback);
+    if (clip.isEmpty()) {
+        return false;
+    }
+    return s->pasteText(clip);
 }
 
 void TerminalController::resizeCurrentPty(int cols, int rows) {

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/polkit/policyconfig-1.dtd">
+<policyconfig>
+  <vendor>Nova OS</vendor>
+  <vendor_url>https://novaos.example.org</vendor_url>
+
+  <action id="org.novaos.updater.refresh-metadata">
+    <description>Refresh Nova OS update metadata assessment</description>
+    <message>Authentication is required to refresh system update and repository telemetry.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.novaos.updater.manage-snapshots">
+    <description>Evaluate or prepare system snapshot operations</description>
+    <message>Authentication is required to manage Btrfs snapshot previews and retention plans.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.novaos.updater.rollback">
+    <description>Plan a Nova OS Btrfs snapshot rollback</description>
+    <message>Authentication is required to plan a system snapshot rollback.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

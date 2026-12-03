@@ -1,6 +1,8 @@
 //! Sandbox policy descriptors and read-only Linux security posture assessment
 //! (`SELinux`, `firewalld`, `LUKS/dm-crypt`, `Secure Boot`, `TPM`, `DNF5`, `Flatpak`/`bwrap`).
 
+#[path = "../../common/safe_cmd.rs"]
+pub mod safe_cmd;
 pub mod selinux;
 pub mod states;
 pub mod storage_boot;

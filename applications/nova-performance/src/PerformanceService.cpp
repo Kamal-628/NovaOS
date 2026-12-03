@@ -281,15 +281,31 @@ QString PerformanceService::applyProfile(const QString& profileName,
         return {};
     }
 
-    const auto auth = m_polkit.checkAction(kPolkitActionSetProfile, true, callerBusName);
-    if (auth == nova::appkit::PolkitHelper::AuthResult::Denied) {
-        errorNameOut = QStringLiteral("org.novaos.Performance.Unauthorized");
-        errorMsgOut = QStringLiteral("Authorization denied by Polkit policy (%1)").arg(kPolkitActionSetProfile);
-        return {};
-    }
-    if (auth == nova::appkit::PolkitHelper::AuthResult::ServiceUnavailable) {
-        errorNameOut = QStringLiteral("org.novaos.Performance.PolkitUnavailable");
-        errorMsgOut = QStringLiteral("Polkit authority unavailable: %1").arg(m_polkit.statusSummary());
+    const auto auth =
+        m_polkit.checkCallerAction(kPolkitActionSetProfile, m_serviceBus, callerBusName, true);
+    if (auth != nova::appkit::PolkitHelper::AuthResult::Authorized) {
+        switch (auth) {
+        case nova::appkit::PolkitHelper::AuthResult::ServiceUnavailable:
+            errorNameOut = QStringLiteral("org.novaos.Performance.PolkitUnavailable");
+            errorMsgOut = QStringLiteral("Polkit authority unavailable: %1").arg(m_polkit.statusSummary());
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::CallerIdentityInvalid:
+            errorNameOut = QStringLiteral("org.novaos.Performance.Unauthorized");
+            errorMsgOut = m_polkit.lastAuthError().isEmpty()
+                              ? QStringLiteral("Caller D-Bus identity could not be verified.")
+                              : m_polkit.lastAuthError();
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::NeedsAuthOrAuthorized:
+            errorNameOut = QStringLiteral("org.novaos.Performance.Unauthorized");
+            errorMsgOut = QStringLiteral("Interactive Polkit authentication did not complete for (%1).")
+                              .arg(kPolkitActionSetProfile);
+            break;
+        case nova::appkit::PolkitHelper::AuthResult::Denied:
+        default:
+            errorNameOut = QStringLiteral("org.novaos.Performance.Unauthorized");
+            errorMsgOut = QStringLiteral("Authorization denied by Polkit policy (%1)").arg(kPolkitActionSetProfile);
+            break;
+        }
         return {};
     }
 

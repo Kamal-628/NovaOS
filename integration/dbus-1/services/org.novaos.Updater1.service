@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.novaos.Updater1
+Exec=/usr/bin/nova-updater-daemon
+SystemdService=nova-updater-daemon.service

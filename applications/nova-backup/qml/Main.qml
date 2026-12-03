@@ -534,4 +534,13 @@ NovaAppWindow {
             }
         }
     }
+
+    Connections {
+        target: backup
+        function onRestorePreviewChanged() {
+            if (!backup.hasPendingConflict) {
+                root.confirmOverwrite = false
+            }
+        }
+    }
 }
