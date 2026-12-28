@@ -49,7 +49,8 @@ for ks_file in "${FILES[@]}"; do
         FAILED=1
     fi
 
-    if grep -nE '^\s*[^#].*(--passphrase=|--password=|rootpw\s+)' "${ks_file}" >/dev/null 2>&1; then
+    if grep -nE '^\s*[^#].*(--passphrase=|--password=)' "${ks_file}" >/dev/null 2>&1 \
+        || grep -nE '^\s*rootpw\b' "${ks_file}" | grep -vqE '^[0-9]+:\s*rootpw\s+--lock\s*$'; then
         echo "FAIL [safety]: ${ks_file} contains hardcoded secret/password directive" >&2
         FAILED=1
     fi

@@ -62,7 +62,7 @@ COMPOSE_KS="${OUTPUT_DIR}/nova-live-compose.ks"
 {
     if ! grep -qE '^\s*(url|metalink|mirrorlist)\b' "${FLATTENED_KS}"; then
         printf 'url --metalink=https://mirrors.fedoraproject.org/metalink?repo=fedora-%s&arch=$basearch\n' "${RELEASEVER}"
-        printf 'repo --name=updates --metalink=https://mirrors.fedoraproject.org/metalink?repo=updates-released-f%s&arch=$basearch\n' "${RELEASEVER}"
+        printf 'repo --name=fedora-updates --metalink=https://mirrors.fedoraproject.org/metalink?repo=updates-released-f%s&arch=$basearch\n' "${RELEASEVER}"
     fi
     LOCAL_REPO="${REPO_ROOT}/build/rpm-repo"
     if [[ -f "${LOCAL_REPO}/repodata/repomd.xml" ]]; then
@@ -100,7 +100,46 @@ if [[ -d "${LORAX_TEMPLATES_SRC}" ]]; then
         if [[ -f "${cfg}" ]]; then
             chmod u+w "${cfg}"
             sed -i 's/^set default="1"$/set default="0"/' "${cfg}"
-            sed -i 's/^set timeout=60$/set timeout=10/' "${cfg}"
+            sed -i 's/^set timeout=60$/set timeout=5/' "${cfg}"
+            python3 - "${cfg}" <<'PYEOF'
+import sys
+from pathlib import Path
+
+cfg_path = Path(sys.argv[1])
+text = cfg_path.read_text(encoding="utf-8")
+is_bios = cfg_path.name == "grub2-bios.cfg"
+safe_extra = "nomodeset vga=791 quiet rhgb" if is_bios else "nomodeset quiet rhgb"
+
+text = text.replace(
+    "menuentry 'Start @PRODUCT@ @VERSION@'",
+    "menuentry 'Start Nova OS Live (Wayland)'",
+)
+text = text.replace(
+    "menuentry 'Test this media & start @PRODUCT@ @VERSION@'",
+    "menuentry 'Test this media & start Nova OS Live'",
+)
+text = text.replace(
+    "menuentry 'Start @PRODUCT@ @VERSION@ in basic graphics mode'",
+    "menuentry 'Start Nova OS Live (Basic Graphics / VirtualBox Safe)'",
+)
+
+safe_entry = (
+    "menuentry 'Start Nova OS Live (Basic Graphics / VirtualBox Safe)' "
+    "--class fedora --class gnu-linux --class gnu --class os {\n"
+    f"\tlinux @KERNELPATH@ @ROOT@ @EXTRA@ rd.live.image {safe_extra}\n"
+    "\tinitrd @INITRDPATH@\n"
+    "}\n"
+)
+marker = "menuentry 'Test this media & start Nova OS Live'"
+if safe_entry not in text.split("submenu")[0] and marker in text:
+    text = text.replace(marker, safe_entry + marker, 1)
+
+cfg_path.write_text(text, encoding="utf-8")
+PYEOF
+            if ! grep -qE '^set default="0"$' "${cfg}"; then
+                echo "ERROR: Failed to patch default=\"0\" in ${cfg}" >&2
+                exit 1
+            fi
         fi
     done
     LORAX_TEMPLATES_ARG=(--lorax-templates "${LORAX_TEMPLATES_DIR}")

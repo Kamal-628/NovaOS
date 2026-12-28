@@ -1,0 +1,75 @@
+name: Build & Verify Live ISO
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'iso/**'
+      - 'installer/**'
+      - 'integration/**'
+      - 'packages/**'
+      - 'desktop/**'
+      - 'design-system/**'
+      - 'applications/**'
+      - 'system/**'
+      - 'branding/**'
+      - '.github/workflows/build-iso.yml'
+
+jobs:
+  build-live-iso:
+    name: Build & Verify NovaOS Live ISO
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Free unused runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Nova OS builder container
+        run: docker build -f iso/Containerfile.fedora -t novaos-builder:fedora43 .
+
+      - name: Build RPMs, local repo, and Live ISO
+        run: |
+          docker run --rm --privileged \
+            -v "$PWD":/work -w /work \
+            -e NOVA_BUILD_JOBS=2 \
+            novaos-builder:fedora43 \
+            ./iso/scripts/build-in-container.sh --jobs 2
+
+      - name: Verify Live ISO and generate SHA256SUMS
+        run: |
+          docker run --rm \
+            -v "$PWD":/work -w /work \
+            novaos-builder:fedora43 \
+            bash -c '
+              set -euo pipefail
+              ./iso/scripts/verify-live-iso.sh --iso build/iso/NovaOS-Live-x86_64.iso --expect-default-entry 0
+              (cd build/iso && sha256sum NovaOS-Live-x86_64.iso > SHA256SUMS && cat SHA256SUMS)
+            '
+
+      - name: Upload ISO build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: novaos-iso-build-logs
+          path: |
+            build/iso/livemedia.log
+            build/iso/program.log
+            build/iso/anaconda/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload NovaOS Live ISO artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaOS-Live-x86_64-iso
+          path: |
+            build/iso/NovaOS-Live-x86_64.iso
+            build/iso/SHA256SUMS
+          retention-days: 14

@@ -13,6 +13,8 @@ bootloader --timeout=5
 # Required for non-interactive Anaconda exit (--cmdline --dirinstall) so ProgressSpoke does not block.
 # Safe on host: Anaconda skips reboot/poweroff when conf.system.can_reboot is False (--dirinstall).
 shutdown
+# Satisfies Anaconda --cmdline mandatory account spoke with no password secret; livesys manages liveuser on rd.live.image boots.
+rootpw --lock
 
 # LiveOS virtual root image allocation (used only by Lorax / livemedia-creator).
 part / --size=12288 --fstype=ext4
