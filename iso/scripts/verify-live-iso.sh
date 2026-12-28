@@ -55,6 +55,14 @@ verify_grub_cfg() {
         echo "FAIL: ${cfg_path} is missing 'rd.live.image'." >&2
         return 1
     fi
+    if ! grep -qE '^\s*linux(efi)?\s+/images/pxeboot/vmlinuz\b' "${cfg_path}"; then
+        echo "FAIL: ${cfg_path} is missing '/images/pxeboot/vmlinuz' kernel path." >&2
+        return 1
+    fi
+    if ! grep -qE '^\s*initrd(efi)?\s+/images/pxeboot/initrd\.img\b' "${cfg_path}"; then
+        echo "FAIL: ${cfg_path} is missing '/images/pxeboot/initrd.img' initrd path." >&2
+        return 1
+    fi
     if ! grep -qE '\brd\.live\.check\b' "${cfg_path}"; then
         echo "FAIL: ${cfg_path} is missing media-check entry ('rd.live.check')." >&2
         return 1
@@ -62,6 +70,18 @@ verify_grub_cfg() {
     if [[ -n "${EXPECT_DEFAULT_ENTRY}" ]] && ! grep -qE "^set default=\"?${EXPECT_DEFAULT_ENTRY}\"?$" "${cfg_path}"; then
         echo "FAIL: ${cfg_path} does not set default=\"${EXPECT_DEFAULT_ENTRY}\"." >&2
         return 1
+    fi
+    if [[ "${EXPECT_DEFAULT_ENTRY}" == "0" ]]; then
+        local first_entry
+        first_entry="$(awk '/^menuentry /{flag=1} flag{print} flag && /^}/{exit}' "${cfg_path}")"
+        if ! grep -qE "root=live:CDLABEL=${label}\b" <<< "${first_entry}" || ! grep -qE '\brd\.live\.image\b' <<< "${first_entry}"; then
+            echo "FAIL: ${cfg_path} default entry 0 does not boot LiveOS (CDLABEL=${label} rd.live.image)." >&2
+            return 1
+        fi
+        if grep -qE '\brd\.live\.check\b' <<< "${first_entry}"; then
+            echo "FAIL: ${cfg_path} default entry 0 unexpectedly runs media check (rd.live.check)." >&2
+            return 1
+        fi
     fi
 }
 

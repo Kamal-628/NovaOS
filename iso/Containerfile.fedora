@@ -26,9 +26,19 @@ RUN dnf5 install -y \
         createrepo_c \
         mock \
         lorax \
+        anaconda \
+        anaconda-tui \
+        isomd5sum \
+        dosfstools \
+        mtools \
+        e2fsprogs \
+        dracut \
+        cryptsetup \
         pykickstart \
         xorriso \
         squashfs-tools \
+        grub2-pc \
+        grub2-pc-modules \
         grub2-efi-x64 \
         grub2-efi-x64-modules \
         shim-x64 \
