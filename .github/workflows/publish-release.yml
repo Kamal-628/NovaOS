@@ -1,0 +1,90 @@
+name: Publish Release from CI Artifact
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.1-alpha)'
+        required: true
+        type: string
+      title:
+        description: 'Release title'
+        required: true
+        type: string
+      target_sha:
+        description: 'Target commit SHA or branch'
+        required: true
+        type: string
+      run_id:
+        description: 'Workflow run ID containing the ISO artifact'
+        required: true
+        type: string
+      artifact_name:
+        description: 'Artifact name to download'
+        required: true
+        default: 'NovaOS-Live-x86_64-iso'
+        type: string
+      notes_file:
+        description: 'Repository path to release notes markdown file'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify tag and release do not already exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "ERROR: Release '${TAG}' already exists; refusing to duplicate or overwrite." >&2
+            exit 1
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            echo "ERROR: Tag '${TAG}' already exists; refusing to duplicate or overwrite." >&2
+            exit 1
+          fi
+
+      - name: Download and verify ISO artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          ARTIFACT_NAME: ${{ inputs.artifact_name }}
+        run: |
+          mkdir -p release-assets
+          gh run download "${RUN_ID}" -n "${ARTIFACT_NAME}" -D release-assets
+          ls -lh release-assets
+          test -f release-assets/NovaOS-Live-x86_64.iso
+          if [[ ! -f release-assets/SHA256SUMS ]]; then
+            (cd release-assets && sha256sum NovaOS-Live-x86_64.iso > SHA256SUMS)
+          fi
+          (cd release-assets && sha256sum -c SHA256SUMS && cat SHA256SUMS)
+          file release-assets/NovaOS-Live-x86_64.iso
+
+      - name: Create GitHub release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+          NOTES_FILE: ${{ inputs.notes_file }}
+        run: |
+          test -f "${NOTES_FILE}"
+          gh release create "${TAG}" \
+            --target "${TARGET_SHA}" \
+            --title "${TITLE}" \
+            --notes-file "${NOTES_FILE}" \
+            release-assets/NovaOS-Live-x86_64.iso \
+            release-assets/SHA256SUMS
+          gh release view "${TAG}" --json url,tagName,targetCommitish,assets
